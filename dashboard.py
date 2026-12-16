@@ -774,6 +774,13 @@ tr:last-child td { border-bottom: none; }
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px;
   max-height: 480px; overflow: auto; white-space: pre-wrap; word-break: break-all; color: #cbd5e1;
 }
+.quota-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.quota-box {
+  background: var(--surface2); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+}
+.quota-title { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; font-size: 14px; }
+.quota-win { margin-top: 10px; }
+.quota-win:first-of-type { margin-top: 0; }
 .empty { color: var(--muted); font-size: 13px; padding: 16px 0; text-align: center; }
 svg.chart { width: 100%; height: 220px; display: block; }
 </style>
@@ -806,15 +813,9 @@ svg.chart { width: 100%; height: 220px; display: block; }
 <main>
   <section id="tab-overview" class="panel active">
     <div class="grid kpi-grid" id="kpis"></div>
-    <div class="grid two-col">
-      <div class="card">
-        <h2>AI 엔진 잔여 한도 (/usage) <span class="mono" id="quotaTime"></span></h2>
-        <div id="quotaList"><div class="empty">동기화된 한도 정보가 없습니다.</div></div>
-      </div>
-      <div class="card">
-        <h2>최근 작업 상태 <span class="mono">Latest 8</span></h2>
-        <div id="miniTasks"></div>
-      </div>
+    <div class="card">
+      <h2>AI 엔진 잔여 한도 (/usage) <span class="mono" id="quotaTime"></span></h2>
+      <div id="quotaList"><div class="empty">동기화된 한도 정보가 없습니다.</div></div>
     </div>
   </section>
 
@@ -924,7 +925,7 @@ async function api(path, opts) {
 }
 
 async function loadOverview() {
-  const [ov, tk] = await Promise.all([api('/api/overview'), api('/api/tasks?limit=8')]);
+  const ov = await api('/api/overview');
   const svc = ov.service || {};
   const dot = $('#svcDot');
   dot.className = 'dot ' + (svc.active_state === 'active' ? (ov.counts.active_tasks ? 'warn' : 'ok') : 'err');
@@ -940,26 +941,39 @@ async function loadOverview() {
     ['활성 세션', fmtNum(c.sessions), `기본 ${(ov.default_route.engine||'-')}:${ov.default_route.model||'-'}`],
   ].map(([t, v, s]) => `<div class="card"><h2>${esc(t)}</h2><div class="kpi-val">${esc(v)}</div><div class="kpi-sub">${esc(s)}</div></div>`).join('');
 
+  const provName = p => ({agy:'AGY · Antigravity (Gemini)', codex:'CODEX · OpenAI GPT', claude:'CLAUDE · Claude Code'}[p] || p.toUpperCase());
+  const winName = k => ({five_hour:'5시간 한도', weekly:'주간 한도'}[k] || k);
+  const barRow = (label, pctRaw, resetAt) => {
+    const pct = Math.max(0, Math.min(100, Number(pctRaw ?? 0)));
+    const color = pct >= 50 ? 'var(--green)' : pct >= 20 ? 'var(--amber)' : 'var(--red)';
+    return `<div class="quota-win">
+      <div class="quota-head">
+        <span>${esc(label)}</span>
+        <span class="mono">${pct.toFixed(0)}% 남음${resetAt ? ' · ' + esc(fmtReset(resetAt)) : ''}</span>
+      </div>
+      <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${color}"></div></div>
+    </div>`;
+  };
+
   if (ov.quotas && ov.quotas.length) {
-    $('#quotaTime').textContent = fmtTime(ov.quotas[0].as_of);
-    $('#quotaList').innerHTML = ov.quotas.map(q => {
-      const pct = Math.max(0, Math.min(100, Number(q.remaining_pct ?? 0)));
-      const color = pct >= 50 ? 'var(--green)' : pct >= 20 ? 'var(--amber)' : 'var(--red)';
-      return `<div class="quota-item">
-        <div class="quota-head">
-          <strong>${esc(q.provider.toUpperCase())} ${q.account ? '(' + esc(q.account) + ')' : ''}</strong>
-          <span class="mono">${pct.toFixed(0)}% 남음 · ${esc(fmtReset(q.reset_at))}</span>
+    $('#quotaTime').textContent = '기준 ' + fmtTime(ov.quotas[0].as_of);
+    $('#quotaList').innerHTML = `<div class="quota-grid">${ov.quotas.map(q => {
+      const wins = q.windows && Object.keys(q.windows).length ? Object.entries(q.windows) : null;
+      const rowsHtml = wins
+        ? wins.sort(([a], [b]) => (a === 'five_hour' ? -1 : b === 'five_hour' ? 1 : a.localeCompare(b)))
+              .map(([k, w]) => barRow(winName(k), w.remaining_pct, w.reset_at)).join('')
+        : barRow('잔여 한도', q.remaining_pct, q.reset_at);
+      return `<div class="quota-box">
+        <div class="quota-title">
+          <strong>${esc(provName(q.provider))}</strong>
+          <span class="badge b-mut">${esc(q.account || 'default')}</span>
         </div>
-        <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${color}"></div></div>
+        ${rowsHtml}
       </div>`;
-    }).join('');
+    }).join('')}</div>`;
   } else {
     $('#quotaList').innerHTML = '<div class="empty">동기화된 한도 정보가 없습니다.</div>';
   }
-
-  $('#miniTasks').innerHTML = tk.tasks.length ? `<table><thead><tr><th>방</th><th>#</th><th>상태</th><th>시각</th></tr></thead><tbody>${
-    tk.tasks.map(t => `<tr><td>${esc(t.label)}</td><td class="mono">#${t.n}</td><td>${badge(t.state)}</td><td class="mono">${fmtTime(t.updated_at)}</td></tr>`).join('')
-  }</tbody></table>` : '<div class="empty">최근 작업 없음</div>';
 }
 
 async function loadRooms() {
