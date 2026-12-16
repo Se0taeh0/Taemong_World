@@ -2,15 +2,26 @@
 
 English | [한국어](README.ko.md)
 
-A self-hosted, standalone **multi-AI Telegram agent relay** that turns Telegram DMs and forum topics into isolated, persistent workspaces powered by **Claude Code**, **OpenAI Codex**, and **Antigravity (Gemini)** CLIs.
+A self-hosted, standalone **Telegram agent relay** that connects Telegram DMs and forum topics to your local AI coding CLIs — **Claude Code** (`claude`), **OpenAI Codex** (`codex`), and **Google Antigravity** (`agy`, Gemini) — turning each chat topic into an isolated, persistent workspace.
 
-Core runtime runs on the **Python 3.10+ standard library only** (zero required third-party dependencies), with optional local voice STT (`faster-whisper`), TTS (`edge-tts`), and headless browser automation (`playwright`).
+Core runtime runs on the **Python 3.10+ standard library only** (zero required third-party packages), with optional local voice STT (`faster-whisper`), TTS (`edge-tts`), and headless browser automation (`playwright`).
+
+### Supported AI CLIs
+
+You only need **any one** of the following CLIs installed and signed in on your host. Installing **two or more** unlocks per-room switching and automatic rate-limit failover.
+
+| Engine Key | CLI Tool | AI Models |
+|---|---|---|
+| `claude` | **Claude Code CLI** (`claude`) | Anthropic Claude (`sonnet`, `opus`, etc.) |
+| `codex` | **OpenAI Codex CLI** (`codex`) | OpenAI GPT (`gpt-5`, etc.) |
+| `agy` | **Google Antigravity CLI** (`agy`) | Google Gemini (`gemini-4-neon`, `gemini-4-hydrogen`, etc.) |
 
 ---
 
 ## Key Features
 
-- **Multi-Engine Orchestration & Failover**: Switch per-room between `claude`, `codex`, and `agy` via `/model`. Automatically fails over across configured lanes/accounts on rate limits, with latency and quota awareness.
+- **Multi-Engine Switching & Rate-Limit Failover**: Works with 1 CLI out of the box. When 2+ CLIs (or A/B accounts) are configured, switch per room via `/model` and automatically fail over on rate limits using synced remaining quota, configured usage limits, cooldowns, and observed latency.
+- **Built-In Lightweight Web Dashboard**: Zero-dependency web UI (`dashboard.py`) showing live service health, provider quota gauges, room/task status, daily SVG usage charts, memory/history search, cron history, and logs (read-only SQLite access).
 - **Topic-Isolated Sessions & Workspaces**: Every Telegram forum topic gets its own persistent conversation history, memory, skills, model selection, and isolated file workspace (`edits.py`).
 - **Cross-Room Memory & Search**: SQLite (WAL) history + FTS5 cross-room handoff ledger (`handoff_store.py`) + Korean-aware TF-IDF recall (`memory_rank.py`) + automatic turn compaction.
 - **Permission & Guest Isolation**:
@@ -57,9 +68,9 @@ Background Operations
 2. A **Telegram Bot Token** from [@BotFather](https://t.me/BotFather).
 3. Your numeric **Telegram User ID** (e.g., via `@userinfobot`).
 4. At least **one** supported AI CLI installed and logged in on the host:
-   - `claude` (Claude Code CLI)
-   - `codex` (OpenAI Codex CLI)
-   - `agy` (Antigravity CLI)
+   - `claude` — **Claude Code CLI** (Anthropic Claude)
+   - `codex` — **OpenAI Codex CLI** (OpenAI GPT)
+   - `agy` — **Google Antigravity CLI** (Google Gemini)
 
 ---
 

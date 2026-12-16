@@ -2,15 +2,26 @@
 
 [English](README.md) | 한국어
 
-**Claude Code**, **OpenAI Codex**, **Antigravity (Gemini)** CLI를 하나의 텔레그램 봇으로 통합해, 텔레그램 DM과 포럼 토픽방을 독립적인 AI 작업 공간으로 만들어 주는 **독립형 멀티-AI 텔레그램 에이전트 중계 시스템**입니다.
+내 서버(또는 PC)에 설치된 AI 코딩 CLI — **Claude Code**(`claude`), **OpenAI Codex**(`codex`), **Google Antigravity**(`agy`, Gemini) — 를 하나의 텔레그램 봇에 연결해, 텔레그램 DM과 포럼 토픽방을 독립적인 AI 작업 공간으로 만들어 주는 **독립형 텔레그램 에이전트 중계 시스템**입니다.
 
 핵심 런타임은 **Python 3.10+ 표준 라이브러리만으로 동작**(필수 외부 패키지 0개)하며, 필요에 따라 로컬 음성 받아쓰기(`faster-whisper`), 음성 답변(`edge-tts`), 웹 브라우저 자동화(`playwright`)를 선택 설치할 수 있습니다.
+
+### 지원하는 AI 코딩 CLI
+
+아래 3가지 중 **하나만 설치·로그인**되어 있어도 바로 사용할 수 있습니다. **2개 이상**을 함께 로그인해 두면 방별 전환과 한도 초과 시 자동 전환(Failover)까지 동작합니다.
+
+| 엔진 키 | CLI 도구 | 실행되는 AI 모델 |
+|---|---|---|
+| `claude` | **Claude Code CLI** (`claude`) | Anthropic Claude (`sonnet`, `opus` 등) |
+| `codex` | **OpenAI Codex CLI** (`codex`) | OpenAI GPT (`gpt-5` 등) |
+| `agy` | **Google Antigravity CLI** (`agy`) | Google Gemini (`gemini-4-neon`, `gemini-4-hydrogen` 등) |
 
 ---
 
 ## 주요 기능
 
-- **멀티-AI 엔진 통합 & 자동 Failover**: 방마다 `/model`로 `claude`, `codex`, `agy`를 즉시 전환하며, 한도 초과 시 사용량·속도 기반으로 대체 모델/계정으로 자동 전환합니다.
+- **멀티-AI 방별 전환 & 한도 초과 자동 전환 (Failover)**: CLI 1개만 있어도 바로 동작합니다. 2개 이상(또는 A/B 멀티 계정)을 연결해 두면 방마다 `/model`로 엔진을 바꾸고, 한도 초과 시 동기화된 잔여 한도·사용량·쿨다운·응답 속도를 기준으로 여유 있는 대체 모델/계정으로 자동 전환합니다.
+- **내장 경량 웹 대시보드**: 외부 패키지 없이 브라우저로 서비스 상태, AI 잔여 한도 게이지, 방/작업 현황, 일별 사용량 차트, 기억·대화 검색, 크론 결과, 실시간 로그를 조회할 수 있습니다 (`dashboard.py`, SQLite 읽기 전용 접속).
 - **토픽별 독립 세션 & 작업공간**: 텔레그램 포럼 토픽마다 대화 이력, 기억, 스킬, 선택 모델, 파일 작업 디렉터리(`edits.py`)가 완전히 분리됩니다.
 - **방 간 기억 검색 & 자동 압축**: SQLite(WAL) 대화 기록 + FTS5 방 간 작업 인계 검색(`handoff_store.py`) + 한국어 조사·유사도 기반 TF-IDF 기억 랭킹(`memory_rank.py`) + 지정 턴 수 도달 시 자동 요약 압축.
 - **권한 & 손님방 격리**:
@@ -56,10 +67,10 @@
 1. **Linux** + **Python 3.10 이상** (Ubuntu ARM64/x86_64 검증 완료, 백그라운드 상주 시 `systemd --user` 사용)
 2. [@BotFather](https://t.me/BotFather)에서 발급한 **텔레그램 봇 토큰**
 3. 본인 **텔레그램 숫자 User ID** (`@userinfobot` 등에서 확인)
-4. 아래 AI CLI 중 **최소 1개 이상** 설치 및 로그인:
-   - `claude` (Claude Code CLI)
-   - `codex` (OpenAI Codex CLI)
-   - `agy` (Antigravity CLI)
+4. 아래 AI 코딩 CLI 중 **최소 1개 이상** 설치 및 로그인:
+   - `claude` — **Claude Code CLI** (Anthropic Claude)
+   - `codex` — **OpenAI Codex CLI** (OpenAI GPT)
+   - `agy` — **Google Antigravity CLI** (Google Gemini)
 
 ---
 
