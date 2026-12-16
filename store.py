@@ -1,7 +1,30 @@
 import json, re, sqlite3, threading, time, uuid
 from contextlib import closing
 from pathlib import Path
-SECRET = re.compile(r'(?i)authorization\s*[:=]|bearer\s+\S+|(?:password|passwd|비밀번호|(?:api|private)[_-]?key|token|secret)\s*["\x27]?\s*[:=]|BEGIN .*PRIVATE KEY|\bsk-[\w-]{16,}|\d{7,}:\w[\w-]{25,}')
+SECRET_RE = re.compile(
+    r'(?i:authorization\s*[:=]\s*(?:bearer\s+)?(?:"[^"\n]+"|\'[^\'\n]+\'|\S+)|'
+    r'bearer\s+\S+|'
+    r'(?:password|passwd|비밀번호|(?:api|private)[_-]?key|token|secret)\s*["\']?\s*[:=]\s*(?:"[^"\n]+"|\'[^\'\n]+\'|\S+)|'
+    r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:\r?\n[A-Za-z0-9+/=]{8,})+|\s*\S*))|'
+    r'(?i:\bsk-[\w-]{16,})|'
+    r'\bAIza[0-9A-Za-z_-]{20,}|'
+    r'\bgh[opsu]_[A-Za-z0-9_]{20,}|'
+    r'\bgithub_pat_[A-Za-z0-9_]{20,}|'
+    r'\bntn_[A-Za-z0-9_-]{20,}|'
+    r'\bsecret_[A-Za-z0-9_-]{20,}|'
+    r'\bGOCSPX-[A-Za-z0-9_-]{16,}|'
+    r'\bya29\.[A-Za-z0-9_-]{20,}|'
+    r'\b1//0[A-Za-z0-9_-]{20,}|'
+    r'\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)?|'
+    r'(?<![0-9])\d{7,}:[A-Za-z0-9_-]{25,}'
+)
+SECRET = SECRET_RE
+
+
+def redact(text):
+    if not text:
+        return ''
+    return SECRET_RE.sub('[REDACTED]', str(text))
 _init_lock = threading.Lock()
 _initialized = set()
 _tls = threading.local()

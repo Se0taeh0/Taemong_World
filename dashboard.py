@@ -10,29 +10,65 @@ import argparse
 import datetime
 import hmac
 import http.cookies
+import ipaddress
 import json
 import os
 import pathlib
-import re
 import sqlite3
 import subprocess
+import sys
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+_BASE_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _BASE_DIR not in sys.path:
+    sys.path.insert(0, _BASE_DIR)
+from store import SECRET_RE, redact  # noqa: E402
+
 KST = datetime.timezone(datetime.timedelta(hours=9))
-SECRET_RE = re.compile(
-    r'(?i)authorization\s*[:=]\s*\S+|bearer\s+\S+|'
-    r'(?:password|passwd|비밀번호|(?:api|private)[_-]?key|token|secret)\s*["\']?\s*[:=]\s*\S+|'
-    r'-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|'
-    r'\bsk-[\w-]{16,}|\bgh[opsu]_[A-Za-z0-9]{20,}|\bAIza[0-9A-Za-z_-]{20,}|\b\d{7,}:\w[\w-]{25,}'
-)
 
 
-def redact(text: str | None) -> str:
-    if not text:
-        return ''
-    return SECRET_RE.sub('[REDACTED]', str(text))
+def _is_loopback_host(host: str) -> bool:
+    h = (host or '').strip().strip('[]')
+    if not h:
+        return False
+    if h.lower() in ('localhost', '127.0.0.1', '::1'):
+        return True
+    try:
+        return bool(ipaddress.ip_address(h).is_loopback)
+    except ValueError:
+        return False
+
+
+def validate_config(host: str, allow_control: bool, token: str) -> None:
+    tok = (token or '').strip()
+    if (allow_control or not _is_loopback_host(host)) and not tok:
+        raise SystemExit(
+            'Refusing to start dashboard without DASHBOARD_TOKEN (--token) '
+            'when --allow-control is enabled or --host is non-loopback.'
+        )
+    if tok and ('\r' in tok or '\n' in tok or ';' in tok):
+        raise SystemExit('Invalid characters in DASHBOARD_TOKEN')
+
+
+def _parse_host_header(raw_host: str) -> tuple[str, int | None] | None:
+    s = (raw_host or '').strip()
+    if not s or any(ch.isspace() for ch in s) or '@' in s or '/' in s or '\\' in s:
+        return None
+    try:
+        u = urllib.parse.urlsplit(f'http://{s}')
+        port = u.port
+    except ValueError:
+        return None
+    if u.path or u.query or u.fragment or u.username is not None or u.password is not None:
+        return None
+    if port is not None and not (1 <= port <= 65535):
+        return None
+    host = (u.hostname or '').strip('[]').lower()
+    if not host:
+        return None
+    return host, port
 
 
 def _ro_connect(path: pathlib.Path) -> sqlite3.Connection | None:
@@ -111,7 +147,7 @@ class DashboardData:
             if guest and chat == guest:
                 return f'Guest #{topic}'
             rooms_cfg = routes.get('rooms') if isinstance(routes.get('rooms'), dict) else {}
-            rinfo = rooms_cfg.get(topic)
+            rinfo = rooms_cfg.get(f'{chat}:{topic}') or rooms_cfg.get(topic)
             if isinstance(rinfo, dict) and rinfo.get('name'):
                 return f"{rinfo['name']} (#{topic})"
             return f'Topic #{topic}'
@@ -259,7 +295,8 @@ class DashboardData:
 
         def ensure(scope_key: str, topic: str = '', chat: str = ''):
             if scope_key not in room_map:
-                cfg_entry = rooms_cfg.get(topic) if isinstance(rooms_cfg.get(topic), dict) else {}
+                raw_cfg = rooms_cfg.get(f'{chat}:{topic}') or rooms_cfg.get(topic)
+                cfg_entry = raw_cfg if isinstance(raw_cfg, dict) else {}
                 base_room = f'{chat}:{topic}' if chat and topic else scope_key
                 room_map[scope_key] = {
                     'scope': scope_key,
@@ -282,10 +319,15 @@ class DashboardData:
             return room_map[scope_key]
 
         owner_id = str(routes.get('owner_id') or '')
-        for topic_id in rooms_cfg:
-            if primary_chat:
-                sc = f'{primary_chat}:{topic_id}:owner-{owner_id}' if owner_id else f'{primary_chat}:{topic_id}'
-                ensure(sc, str(topic_id), primary_chat)
+        for cfg_key in rooms_cfg:
+            kstr = str(cfg_key)
+            if ':' in kstr:
+                r_chat, r_topic = kstr.split(':', 1)
+            else:
+                r_chat, r_topic = primary_chat, kstr
+            if r_chat:
+                sc = f'{r_chat}:{r_topic}:owner-{owner_id}' if owner_id else f'{r_chat}:{r_topic}'
+                ensure(sc, r_topic, r_chat)
 
         con = _ro_connect(self.state_db)
         try:
@@ -314,21 +356,42 @@ class DashboardData:
                 entry['session_id'] = str(row['session_id'] or '')[:20]
                 entry['session_updated'] = row['updated']
 
-            for row in _safe_query(con, 'select room, count(*) as cnt, max(n) as max_n from tasks group by room'):
+            latest_journal_at: dict[str, float] = {}
+            for jrow in _safe_query(
+                con,
+                'select j.room, j.at from journal j '
+                'join ('
+                '  select j2.room as room, max(j2.rowid) as max_rid '
+                '  from journal j2 '
+                '  join (select room, max(n) as max_n from tasks group by room) agg '
+                '    on j2.room = agg.room and j2.n = agg.max_n '
+                '  group by j2.room'
+                ') lj on j.rowid = lj.max_rid',
+            ):
+                latest_journal_at[str(jrow['room'])] = jrow['at']
+
+            seen_task_rooms: set[str] = set()
+            for row in _safe_query(
+                con,
+                'select t.room, agg.cnt, t.n, t.state, t.mode '
+                'from (select room, count(*) as cnt, max(n) as max_n from tasks group by room) agg '
+                'join tasks t on t.room = agg.room and t.n = agg.max_n '
+                'order by t.rowid desc',
+            ):
                 sc = str(row['room'])
+                if sc in seen_task_rooms:
+                    continue
+                seen_task_rooms.add(sc)
                 parts = sc.split(':')
                 chat, topic = (parts[0], parts[1]) if len(parts) >= 2 else ('', '')
                 entry = ensure(sc, topic, chat)
                 entry['task_count'] = int(row['cnt'] or 0)
-                trow = _safe_query(con, 'select n, state, mode from tasks where room=? and n=?', (sc, row['max_n']))
-                if trow:
-                    jrow = _safe_query(con, 'select event, at from journal where room=? and n=? order by rowid desc limit 1', (sc, row['max_n']))
-                    entry['last_task'] = {
-                        'n': trow[0]['n'],
-                        'state': trow[0]['state'],
-                        'mode': trow[0]['mode'],
-                        'at': jrow[0]['at'] if jrow else None,
-                    }
+                entry['last_task'] = {
+                    'n': row['n'],
+                    'state': row['state'],
+                    'mode': row['mode'],
+                    'at': latest_journal_at.get(sc),
+                }
 
             for row in _safe_query(con, 'select room, count(*) as c, sum(coalesce(inputs,0)+coalesce(outputs,0)) as tok from usage group by room'):
                 raw = str(row['room'])
@@ -372,13 +435,20 @@ class DashboardData:
                     'select rowid, room, n, uid, state, mode from tasks order by rowid desc limit ?',
                     (limit,),
                 )
-            for r in rows:
-                jrows = _safe_query(
+            keys = list(dict.fromkeys((r['room'], r['n']) for r in rows))
+            events_by_key: dict[tuple[str, int], list[dict]] = {}
+            if keys:
+                placeholders = ','.join('(?,?)' for _ in keys)
+                flat = [v for k in keys for v in k]
+                for jr in _safe_query(
                     con,
-                    'select event, at from journal where room=? and n=? order by rowid asc',
-                    (r['room'], r['n']),
-                )
-                events = [{'event': j['event'], 'at': j['at']} for j in jrows]
+                    f'select room, n, event, at from journal where (room, n) in (values {placeholders}) order by rowid asc',
+                    tuple(flat),
+                ):
+                    events_by_key.setdefault((jr['room'], jr['n']), []).append({'event': jr['event'], 'at': jr['at']})
+
+            for r in rows:
+                events = events_by_key.get((r['room'], r['n']), [])
                 started = next((e['at'] for e in events if e['event'] == 'running'), events[0]['at'] if events else None)
                 ended = events[-1]['at'] if events else None
                 dur = round(max(0.0, float(ended) - float(started)), 1) if (started and ended and r['state'] != 'running') else None
@@ -462,19 +532,30 @@ class DashboardData:
         memories: list[dict] = []
         skills: list[dict] = []
         adir = self.data_dir / 'assets'
-        if adir.is_dir():
+        if adir.is_dir() and not adir.is_symlink():
+            adir_resolved = adir.resolve()
             for d in sorted(adir.iterdir()):
-                if not d.is_dir():
+                if d.is_symlink() or not d.is_dir():
+                    continue
+                try:
+                    if not d.resolve().is_relative_to(adir_resolved):
+                        continue
+                except OSError:
                     continue
                 sc = d.name
                 scopes_set.add(sc)
                 if scope and sc != scope:
                     continue
                 mdir = d / 'memories'
-                if mdir.is_dir():
+                if mdir.is_dir() and not mdir.is_symlink():
                     for f in sorted(mdir.glob('*.md')):
+                        if f.is_symlink() or not f.is_file():
+                            continue
                         try:
+                            if not f.resolve().is_relative_to(adir_resolved):
+                                continue
                             body = redact(f.read_text(encoding='utf-8', errors='replace'))
+                            mtime = f.stat().st_mtime
                         except OSError:
                             continue
                         if q and q not in f.stem.casefold() and q not in body.casefold():
@@ -484,13 +565,27 @@ class DashboardData:
                             'label': self.room_label(sc, routes),
                             'name': f.stem,
                             'body': body[:1500],
-                            'updated_at': f.stat().st_mtime,
+                            'updated_at': mtime,
                         })
                 sdir = d / 'skills'
-                if sdir.is_dir():
+                if sdir.is_dir() and not sdir.is_symlink():
                     for f in sorted(sdir.rglob('SKILL.md')):
+                        if f.is_symlink() or not f.is_file():
+                            continue
+                        cur = f.parent
+                        has_sym = False
+                        while cur != sdir and cur != adir and cur != cur.parent:
+                            if cur.is_symlink():
+                                has_sym = True
+                                break
+                            cur = cur.parent
+                        if has_sym:
+                            continue
                         try:
+                            if not f.resolve().is_relative_to(adir_resolved):
+                                continue
                             body = redact(f.read_text(encoding='utf-8', errors='replace'))
+                            mtime = f.stat().st_mtime
                         except OSError:
                             continue
                         sname = f.parent.name
@@ -501,7 +596,7 @@ class DashboardData:
                             'label': self.room_label(sc, routes),
                             'name': sname,
                             'body': body[:1500],
-                            'updated_at': f.stat().st_mtime,
+                            'updated_at': mtime,
                         })
 
         # 2. History search from history.sqlite3
@@ -628,17 +723,28 @@ class DashboardData:
                 capture_output=True, text=True, timeout=3, env=env,
             )
             if proc.returncode == 0 and proc.stdout.strip():
-                output_lines = [redact(ln) for ln in proc.stdout.splitlines()]
+                output_lines = redact(proc.stdout).splitlines()
         except Exception:
             pass
 
         if not output_lines:
             source = 'relay.log'
             log_path = self.data_dir / 'relay.log'
-            if log_path.is_file():
+            if log_path.is_file() and not log_path.is_symlink():
                 try:
-                    raw = log_path.read_text(encoding='utf-8', errors='replace').splitlines()
-                    output_lines = [redact(ln) for ln in raw[-lines:]]
+                    max_tail_bytes = 524288
+                    sz = log_path.stat().st_size
+                    if sz <= max_tail_bytes:
+                        tail_text = log_path.read_text(encoding='utf-8', errors='replace')
+                    else:
+                        with log_path.open('rb') as fp:
+                            fp.seek(sz - max_tail_bytes)
+                            chunk = fp.read()
+                        nl = chunk.find(b'\n')
+                        if nl != -1:
+                            chunk = chunk[nl + 1:]
+                        tail_text = chunk.decode('utf-8', errors='replace')
+                    output_lines = redact(tail_text).splitlines()[-lines:]
                 except OSError:
                     pass
         return {'source': source, 'lines': output_lines}
@@ -878,6 +984,16 @@ svg.chart { width: 100%; height: 220px; display: block; }
   </section>
 </main>
 
+<div id="loginOverlay" style="display:none;position:fixed;inset:0;background:rgba(7,11,22,.88);backdrop-filter:blur(6px);z-index:50;align-items:center;justify-content:center;padding:20px">
+  <form id="loginForm" class="card" style="max-width:380px;width:100%">
+    <h2 style="font-size:16px;color:var(--text);margin-bottom:8px">대시보드 로그인</h2>
+    <p class="kpi-sub" style="margin-bottom:14px">DASHBOARD_TOKEN을 입력해 주세요.</p>
+    <input id="loginToken" type="password" autocomplete="current-password" placeholder="대시보드 토큰" required style="width:100%;margin-bottom:10px">
+    <div id="loginErr" style="color:#fca5a5;font-size:12px;margin-bottom:10px;display:none"></div>
+    <button type="submit" style="width:100%;background:var(--accent);border-color:var(--accent);color:#fff">로그인</button>
+  </form>
+</div>
+
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -917,9 +1033,46 @@ const badge = st => {
 
 let activeTab = 'overview';
 let autoRefresh = true;
+let memToken = '';
+
+function getToken() {
+  try {
+    return sessionStorage.getItem('dash_token') || memToken || '';
+  } catch (_) {
+    return memToken || '';
+  }
+}
+
+function setToken(tok) {
+  memToken = tok || '';
+  try {
+    if (tok) sessionStorage.setItem('dash_token', tok);
+    else sessionStorage.removeItem('dash_token');
+  } catch (_) {}
+}
+
+function showLogin() {
+  const el = $('#loginOverlay');
+  if (el && el.style.display !== 'flex') {
+    el.style.display = 'flex';
+    const inp = $('#loginToken');
+    if (inp) setTimeout(() => inp.focus(), 20);
+  }
+}
+
+function hideLogin() {
+  const el = $('#loginOverlay');
+  if (el) el.style.display = 'none';
+  const err = $('#loginErr');
+  if (err) err.style.display = 'none';
+}
 
 async function api(path, opts) {
   const res = await fetch(path, opts);
+  if (res.status === 401) {
+    showLogin();
+    throw new Error('HTTP 401');
+  }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -1106,25 +1259,135 @@ $('#autoBtn').addEventListener('click', () => {
 $('#searchBtn').addEventListener('click', loadMemory);
 $('#scopeSelect').addEventListener('change', loadMemory);
 $('#searchInput').addEventListener('keydown', e => { if (e.key === 'Enter') loadMemory(); });
+$('#loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const tok = ($('#loginToken').value || '').trim();
+  if (!tok) return;
+  $('#loginErr').style.display = 'none';
+  try {
+    const res = await fetch('/api/login', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Dashboard-Token': tok},
+      body: JSON.stringify({token: tok}),
+    });
+    if (!res.ok) {
+      $('#loginErr').textContent = '토큰이 올바르지 않습니다.';
+      $('#loginErr').style.display = 'block';
+      return;
+    }
+    setToken(tok);
+    $('#loginToken').value = '';
+    hideLogin();
+    refreshActive();
+  } catch (err) {
+    $('#loginErr').textContent = '로그인 오류: ' + err.message;
+    $('#loginErr').style.display = 'block';
+  }
+});
 $('#restartBtn').addEventListener('click', async () => {
   if (!confirm('진행 중인 작업이 끝난 뒤 릴레이 서비스를 안전하게 재시작할까요?')) return;
-  const res = await api('/api/restart', {method: 'POST'});
-  alert(res.ok ? '재시작 예약 완료: ' + (res.output || 'ok') : '실패: ' + (res.error || res.output));
+  let tok = getToken();
+  if (!tok) {
+    tok = (prompt('재시작을 위해 대시보드 토큰을 입력해 주세요:') || '').trim();
+    if (!tok) return;
+    setToken(tok);
+  }
+  const res = await fetch('/api/restart', {
+    method: 'POST',
+    headers: {'X-Dashboard-Token': tok},
+  });
+  if (res.status === 401) {
+    setToken('');
+    showLogin();
+    return;
+  }
+  const payload = await res.json().catch(() => ({}));
+  alert(payload.ok ? '재시작 예약 완료: ' + (payload.output || 'ok') : '실패: ' + (payload.error || payload.output || `HTTP ${res.status}`));
   refreshActive();
 });
 
 refreshActive();
-setInterval(() => { if (autoRefresh && activeTab !== 'memory') refreshActive(); }, 5000);
+setInterval(() => {
+  const ovl = $('#loginOverlay');
+  if (autoRefresh && activeTab !== 'memory' && (!ovl || ovl.style.display !== 'flex')) refreshActive();
+}, 5000);
 </script>
 </body>
 </html>
 """
 
 
-def make_handler(data: DashboardData, auth_token: str = ''):
+def make_handler(
+    data: DashboardData,
+    auth_token: str = '',
+    bound_host: str = '127.0.0.1',
+    allowed_hosts: set[str] | list[str] | tuple[str, ...] | None = None,
+):
+    auth_token = (auth_token or '').strip()
+    is_loopback = _is_loopback_host(bound_host)
+    base_allowed: set[str] = set()
+    if is_loopback:
+        base_allowed.update({'127.0.0.1', 'localhost', '::1'})
+    norm_bound = (bound_host or '').strip().strip('[]').lower()
+    if norm_bound and norm_bound not in ('0.0.0.0', '::'):
+        base_allowed.add(norm_bound)
+    if allowed_hosts is not None:
+        for h in allowed_hosts:
+            nh = (h or '').strip().strip('[]').lower()
+            if nh:
+                base_allowed.add(nh)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             pass
+
+        def _allowed_hosts(self) -> set[str]:
+            hosts = set(base_allowed)
+            extra = os.environ.get('DASHBOARD_ALLOWED_HOSTS', '')
+            for item in extra.split(','):
+                nh = item.strip().strip('[]').lower()
+                if nh:
+                    hosts.add(nh)
+            return hosts
+
+        def _check_host(self) -> bool:
+            all_hosts = self.headers.get_all('Host') or []
+            if len(all_hosts) != 1:
+                return False
+            parsed = _parse_host_header(all_hosts[0])
+            if parsed is None:
+                return False
+            host, _ = parsed
+            return host in self._allowed_hosts()
+
+        def _check_csrf_headers(self) -> bool:
+            sfs = (self.headers.get('Sec-Fetch-Site') or '').strip().lower()
+            if sfs and sfs not in ('same-origin', 'none'):
+                return False
+            orig = (self.headers.get('Origin') or '').strip()
+            if orig:
+                if orig.lower() == 'null':
+                    return False
+                parsed_host = _parse_host_header(self.headers.get('Host', ''))
+                if parsed_host is None:
+                    return False
+                req_host, req_port = parsed_host
+                try:
+                    u = urllib.parse.urlsplit(orig)
+                    orig_port = u.port
+                except ValueError:
+                    return False
+                if u.scheme not in ('http', 'https') or not u.netloc:
+                    return False
+                if u.path or u.query or u.fragment or u.username is not None or u.password is not None:
+                    return False
+                orig_host = (u.hostname or '').strip('[]').lower()
+                default_port = 443 if u.scheme == 'https' else 80
+                eff_orig_port = orig_port if orig_port is not None else default_port
+                eff_req_port = req_port if req_port is not None else default_port
+                if orig_host != req_host or eff_orig_port != eff_req_port:
+                    return False
+            return True
 
         def _send(self, code: int, body: bytes, content_type: str, extra_headers: dict | None = None):
             self.send_response(code)
@@ -1147,80 +1410,149 @@ def make_handler(data: DashboardData, auth_token: str = ''):
             raw = json.dumps(obj, ensure_ascii=False).encode('utf-8')
             self._send(code, raw, 'application/json; charset=utf-8', extra_headers)
 
-        def _check_auth(self, qs: dict) -> tuple[bool, dict | None]:
+        def _check_auth(self, qs: dict) -> bool:
+            if 'token' in qs:
+                return False
             if not auth_token:
-                return True, None
+                return True
             hdr = self.headers.get('Authorization', '')
             if hdr.startswith('Bearer ') and hmac.compare_digest(hdr[7:].strip(), auth_token):
-                return True, None
+                return True
             xhdr = self.headers.get('X-Dashboard-Token', '').strip()
             if xhdr and hmac.compare_digest(xhdr, auth_token):
-                return True, None
+                return True
             raw_cookie = self.headers.get('Cookie', '')
             if raw_cookie:
                 jar = http.cookies.SimpleCookie()
                 try:
                     jar.load(raw_cookie)
                     if 'dash_token' in jar and hmac.compare_digest(jar['dash_token'].value, auth_token):
-                        return True, None
+                        return True
                 except http.cookies.CookieError:
                     pass
-            qtok = (qs.get('token') or [''])[0]
-            if qtok and hmac.compare_digest(qtok, auth_token):
-                return True, {'Set-Cookie': f'dash_token={auth_token}; HttpOnly; SameSite=Strict; Path=/'}
-            return False, None
+            return False
 
         def do_GET(self):
-            parsed = urllib.parse.urlsplit(self.path)
-            qs = urllib.parse.parse_qs(parsed.query)
-            ok, set_hdr = self._check_auth(qs)
-            if not ok:
-                self._json(401, {'ok': False, 'error': 'Unauthorized'})
+            if not self._check_host():
+                self._json(403, {'ok': False, 'error': 'Forbidden host'})
                 return
+            parsed = urllib.parse.urlsplit(self.path)
+            qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
             path = parsed.path
+            if not self._check_auth(qs):
+                accept = (self.headers.get('Accept') or '').lower()
+                if path in ('/', '/index.html') and 'token' not in qs and 'text/html' in accept:
+                    self._send(401, HTML_PAGE.encode('utf-8'), 'text/html; charset=utf-8')
+                else:
+                    self._json(401, {'ok': False, 'error': 'Unauthorized'})
+                return
             if path in ('/', '/index.html'):
-                self._send(200, HTML_PAGE.encode('utf-8'), 'text/html; charset=utf-8', set_hdr)
+                self._send(200, HTML_PAGE.encode('utf-8'), 'text/html; charset=utf-8')
                 return
             if path == '/api/overview':
-                self._json(200, data.overview(), set_hdr)
+                self._json(200, data.overview())
                 return
             if path == '/api/rooms':
-                self._json(200, data.rooms(), set_hdr)
+                self._json(200, data.rooms())
                 return
             if path == '/api/tasks':
                 limit = int((qs.get('limit') or ['40'])[0]) if (qs.get('limit') or [''])[0].isdigit() else 40
                 room = (qs.get('room') or [''])[0]
-                self._json(200, data.tasks(limit=limit, room_filter=room), set_hdr)
+                self._json(200, data.tasks(limit=limit, room_filter=room))
                 return
             if path == '/api/usage':
                 days = int((qs.get('days') or ['14'])[0]) if (qs.get('days') or [''])[0].isdigit() else 14
-                self._json(200, data.usage(days=days), set_hdr)
+                self._json(200, data.usage(days=days))
                 return
             if path == '/api/memory':
                 scope = (qs.get('scope') or [''])[0]
                 q = (qs.get('q') or [''])[0]
                 limit = int((qs.get('limit') or ['40'])[0]) if (qs.get('limit') or [''])[0].isdigit() else 40
-                self._json(200, data.memory_and_history(scope=scope, query=q, limit=limit), set_hdr)
+                self._json(200, data.memory_and_history(scope=scope, query=q, limit=limit))
                 return
             if path == '/api/cron':
-                self._json(200, data.cron(), set_hdr)
+                self._json(200, data.cron())
                 return
             if path == '/api/logs':
                 lines = int((qs.get('lines') or ['80'])[0]) if (qs.get('lines') or [''])[0].isdigit() else 80
-                self._json(200, data.logs(lines=lines), set_hdr)
+                self._json(200, data.logs(lines=lines))
                 return
             self._json(404, {'ok': False, 'error': 'Not found'})
 
         def do_POST(self):
-            parsed = urllib.parse.urlsplit(self.path)
-            qs = urllib.parse.parse_qs(parsed.query)
-            ok, _ = self._check_auth(qs)
-            if not ok:
-                self._json(401, {'ok': False, 'error': 'Unauthorized'})
+            if not self._check_host():
+                self._json(403, {'ok': False, 'error': 'Forbidden host'})
                 return
+            parsed = urllib.parse.urlsplit(self.path)
+            qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            if parsed.path == '/api/login':
+                if not self._check_csrf_headers():
+                    self._json(403, {'ok': False, 'error': 'Forbidden origin'})
+                    return
+                if not auth_token:
+                    self._json(403, {'ok': False, 'error': 'Token authentication not configured'})
+                    return
+                candidate = (self.headers.get('X-Dashboard-Token') or '').strip()
+                if not candidate:
+                    cl_raw = (self.headers.get('Content-Length') or '0').strip()
+                    if not cl_raw.isdigit():
+                        self._json(400, {'ok': False, 'error': 'Invalid Content-Length'})
+                        return
+                    cl = int(cl_raw)
+                    if cl > 8192:
+                        self._json(400, {'ok': False, 'error': 'Payload too large'})
+                        return
+                    if cl > 0:
+                        raw_body = self.rfile.read(cl)
+                        try:
+                            obj = json.loads(raw_body.decode('utf-8'))
+                        except (UnicodeDecodeError, ValueError):
+                            self._json(400, {'ok': False, 'error': 'Invalid JSON'})
+                            return
+                        if isinstance(obj, dict) and isinstance(obj.get('token'), str):
+                            candidate = obj['token'].strip()
+                if not candidate or not hmac.compare_digest(candidate, auth_token):
+                    self._json(401, {'ok': False, 'error': 'Unauthorized'})
+                    return
+                if '\r' in auth_token or '\n' in auth_token or ';' in auth_token:
+                    self._json(500, {'ok': False, 'error': 'Invalid server token configuration'})
+                    return
+                self._json(
+                    200,
+                    {'ok': True},
+                    {'Set-Cookie': f'dash_token={auth_token}; HttpOnly; SameSite=Strict; Path=/'},
+                )
+                return
+
             if parsed.path == '/api/restart':
+                if not self._check_csrf_headers():
+                    self._json(403, {'ok': False, 'error': 'Forbidden origin'})
+                    return
+                if 'token' in qs:
+                    self._json(401, {'ok': False, 'error': 'Query token not allowed'})
+                    return
+                if not auth_token:
+                    self._json(403, {'ok': False, 'error': 'Control actions require authentication token'})
+                    return
+                xhdr = (self.headers.get('X-Dashboard-Token') or '').strip()
+                if not xhdr:
+                    if self._check_auth(qs):
+                        self._json(403, {'ok': False, 'error': 'X-Dashboard-Token header required'})
+                    else:
+                        self._json(401, {'ok': False, 'error': 'Unauthorized'})
+                    return
+                if not hmac.compare_digest(xhdr, auth_token):
+                    self._json(401, {'ok': False, 'error': 'Unauthorized'})
+                    return
+                if not data.allow_control:
+                    self._json(403, {'ok': False, 'error': 'Control actions disabled (start dashboard with --allow-control)'})
+                    return
                 code, payload = data.trigger_restart()
                 self._json(code, payload)
+                return
+
+            if not self._check_auth(qs):
+                self._json(401, {'ok': False, 'error': 'Unauthorized'})
                 return
             self._json(404, {'ok': False, 'error': 'Not found'})
 
@@ -1238,13 +1570,16 @@ def main():
     ap.add_argument('--allow-control', action='store_true', help='Enable safe restart action')
     args = ap.parse_args()
 
+    token = (args.token or '').strip()
+    validate_config(args.host, args.allow_control, token)
+
     data = DashboardData(
         base_dir=pathlib.Path(args.base_dir),
         data_dir=pathlib.Path(args.data_dir) if args.data_dir else None,
         service_name=args.service,
         allow_control=args.allow_control,
     )
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(data, args.token))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(data, token, bound_host=args.host))
     print(f'Dashboard listening on http://{args.host}:{args.port} (data={data.data_dir}, control={data.allow_control})', flush=True)
     try:
         server.serve_forever()

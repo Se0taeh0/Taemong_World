@@ -1,4 +1,5 @@
 """Telegram progress from structured events. Never render arguments or model text."""
+import inspect
 import re
 import threading
 import time
@@ -146,7 +147,7 @@ class WorkCard:
 
     def render(self, status=None):
         now = time.monotonic()
-        state = '🔄 작업 중' if not status else ('✅ 끝' if status == '전송 완료' else '⚠️ ' + status)
+        state = '⏳ 작업 중' if not status else ('✅ 끝' if status == '전송 완료' else '⚠️ ' + status)
         with self.lock:
             rows = list(self.rows.values())
         header = f'{state} · ⏱ {elapsed(now-self.start)} · 도구 {len(rows)}회'
@@ -180,6 +181,7 @@ class DeferredCard:
         self.closed = False
         self._creating = False
         self._timer = None
+        self._final_label = None
 
     def start(self, initial_label_fn):
         if self.delay_s <= 0:
@@ -204,15 +206,20 @@ class DeferredCard:
             mid = self.send_fn(label)
         finally:
             late = False
+            final_label = None
             with self.lock:
                 self._creating = False
                 if mid is not None:
                     self.mid = mid
                 if self.closed and mid is not None:
                     late = True
+                    final_label = self._final_label
             if late and self.late_close_fn:
                 try:
-                    self.late_close_fn(mid)
+                    if final_label is not None and _accepts_two_args(self.late_close_fn):
+                        self.late_close_fn(mid, final_label)
+                    else:
+                        self.late_close_fn(mid)
                 except Exception:
                     pass
         return mid
@@ -231,11 +238,29 @@ class DeferredCard:
             return bool(self.ensure(label))
         return bool(self.edit_fn(mid, label))
 
-    def close(self):
+    def close(self, final_label=None):
         self.stop.set()
         with self.lock:
             self.closed = True
+            if final_label is not None:
+                self._final_label = final_label
             return self.mid
+
+
+def _accepts_two_args(fn):
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    pos = 0
+    for p in sig.parameters.values():
+        if p.kind == inspect.Parameter.VAR_POSITIONAL:
+            return True
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
+            pos += 1
+            if pos >= 2:
+                return True
+    return False
 
 
 class DraftStreamer:
@@ -252,6 +277,7 @@ class DraftStreamer:
         self._flush_cond = threading.Condition(self.lock)
         self._pending_preview = None
         self._flushing = False
+        self._timed_out = False
         self._worker = None
         self.buf = []
         self._buf_len = 0
@@ -290,39 +316,42 @@ class DraftStreamer:
         return s + ' ▍'
 
     def _flush_loop(self):
-        while True:
-            with self._flush_cond:
-                while not self.closed and self._pending_preview is None:
-                    if not self._flush_cond.wait(timeout=30.0):
-                        if self._pending_preview is None:
-                            self._worker = None
-                            return
-                if self.closed or self._pending_preview is None:
-                    self._worker = None
-                    return
-                preview = self._pending_preview
-                self._pending_preview = None
-                mid_to_edit = self.mid
-                self._flushing = True
-            try:
-                if mid_to_edit is None:
-                    new_mid = self.send_fn(preview)
-                    late_del = None
-                    with self._flush_cond:
-                        if self.closed:
-                            late_del = new_mid
-                        elif new_mid is not None:
-                            self.mid = new_mid
-                    if late_del is not None:
-                        self.delete_fn(late_del)
-                else:
-                    self.edit_fn(mid_to_edit, preview)
-            except Exception:
-                pass
-            finally:
+        try:
+            while True:
                 with self._flush_cond:
-                    self._flushing = False
-                    self._flush_cond.notify_all()
+                    while not self.closed and self._pending_preview is None:
+                        if not self._flush_cond.wait(timeout=30.0):
+                            if self._pending_preview is None:
+                                return
+                    if self.closed or self._pending_preview is None:
+                        return
+                    preview = self._pending_preview
+                    self._pending_preview = None
+                    mid_to_edit = self.mid
+                    self._flushing = True
+                try:
+                    if mid_to_edit is None:
+                        new_mid = self.send_fn(preview)
+                        late_del = None
+                        with self._flush_cond:
+                            if self.closed:
+                                late_del = new_mid
+                            elif new_mid is not None:
+                                self.mid = new_mid
+                        if late_del is not None:
+                            self.delete_fn(late_del)
+                    else:
+                        self.edit_fn(mid_to_edit, preview)
+                except Exception:
+                    pass
+                finally:
+                    with self._flush_cond:
+                        self._flushing = False
+                        self._flush_cond.notify_all()
+        finally:
+            with self._flush_cond:
+                if self._worker is threading.current_thread():
+                    self._worker = None
 
     def feed(self, ev):
         if not isinstance(ev, dict):
@@ -372,7 +401,7 @@ class DraftStreamer:
             self.last_sent = cand
             if self.async_flush:
                 self._pending_preview = cand
-                if self._worker is None:
+                if self._worker is None or not self._worker.is_alive():
                     self._worker = threading.Thread(target=self._flush_loop, daemon=True)
                     self._worker.start()
                 self._flush_cond.notify_all()
@@ -398,15 +427,33 @@ class DraftStreamer:
         while self._flushing:
             rem = deadline - time.monotonic()
             if rem <= 0:
+                self._timed_out = True
                 break
             self._flush_cond.wait(timeout=rem)
+
+    def _delete_after_flush(self, mid):
+        deadline = time.monotonic() + 30.0
+        with self._flush_cond:
+            while self._flushing:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                self._flush_cond.wait(timeout=rem)
+        try:
+            self.delete_fn(mid)
+        except Exception:
+            pass
 
     def finalize(self, final_text, can_edit_in_place=True, html_len_fn=None):
         with self._flush_cond:
             self._close_and_wait_locked()
             mid = self.mid
             self.mid = None  # final message no longer belongs to the draft
+            timed_out = self._timed_out
         if mid is None:
+            return False
+        if timed_out:
+            threading.Thread(target=self._delete_after_flush, args=(mid,), daemon=True).start()
             return False
         eff_len = html_len_fn(final_text) if html_len_fn else len(final_text or '')
         if (can_edit_in_place and final_text and eff_len <= 4050
@@ -424,8 +471,11 @@ class DraftStreamer:
             self._close_and_wait_locked()
             mid = self.mid
             self.mid = None
+            timed_out = self._timed_out
         if mid is not None:
-            if self.async_flush:
+            if timed_out:
+                threading.Thread(target=self._delete_after_flush, args=(mid,), daemon=True).start()
+            elif self.async_flush:
                 threading.Thread(target=self.delete_fn, args=(mid,), daemon=True).start()
             else:
                 self.delete_fn(mid)

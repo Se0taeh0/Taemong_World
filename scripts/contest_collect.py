@@ -642,24 +642,45 @@ def dl_date(dl):
 
 # ---- 출력 축소용 사전 제외 (보수적: 애매하면 유지) ----
 _HANGUL = re.compile(r"[가-힣]")
-_KOREA = re.compile(r"korea|seoul|한국|서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충[남북청]|전[남북라]|경[남북상]|제주|온라인", re.I)
-_OVERSEAS = re.compile(r"buenos aires|tokyo|singapore|san francisco|\bSF\b|new york|london|berlin|paris|bangalore|bengaluru|mumbai|dubai|IIT |jain univ|india|vietnam|jakarta|bangkok|sydney|toronto|nairobi|lagos|cairo|istanbul|mexico|brazil|sao paulo", re.I)
+_KOREA = re.compile(r"korea|seoul|한국|서울|국내|부산|대구|인천|광주|대전|울산|세종|경기|강원|충[남북청]|전[남북라]|경[남북상]|제주|온라인", re.I)
+_OVERSEAS = re.compile(
+    r"buenos aires|tokyo|osaka|kyoto|japan|singapore|san francisco|silicon valley|\bSF\b|"
+    r"new york|austin|boston|seattle|chicago|miami|london|berlin|munich|paris|amsterdam|zurich|"
+    r"barcelona|madrid|rome|milan|stockholm|dublin|europe|\bUK\b|\bUSA\b|germany|france|"
+    r"bangalore|bengaluru|mumbai|dubai|IIT |jain univ|india|vietnam|jakarta|indonesia|bangkok|"
+    r"thailand|malaysia|kuala lumpur|manila|philippines|taiwan|taipei|hong kong|china|shanghai|"
+    r"beijing|sydney|melbourne|australia|toronto|vancouver|montreal|canada|nairobi|lagos|cairo|"
+    r"istanbul|mexico|brazil|sao paulo|tel aviv|israel|"
+    r"해외|일본|도쿄|오사카|중국|상하이|베이징|대만|타이베이|홍콩|싱가포르|미국|실리콘밸리|"
+    r"샌프란시스코|뉴욕|보스턴|시애틀|유럽|영국|런던|독일|베를린|뮌헨|프랑스|파리|호주|시드니|"
+    r"캐나다|토론토|베트남|태국|인도네시아|말레이시아|필리핀",
+    re.I,
+)
 _STRONG = re.compile(r"(?<![A-Za-z])(AI|A\.I|LLM|GPT|RAG|MCP|SW|CTF|API|IoT|XR|IT)(?![a-z])|인공지능|생성형|에이전트|해커톤|hackathon|datathon|데이터|소프트웨어|코딩|바이브|개발|프로그래밍|알고리즘|머신러닝|딥러닝|로봇|드론|앱|어플|보안|jam|프롬프|창업|서비스기획|게임|메타버스|블록체인|클라우드", re.I)
-_DESIGN = re.compile(r"디자인|사진|포스터|캐릭터|수기|에세이|로고|레터링|명칭|건축|미술|단편영화|보드게임|원고|출판|(?<![가-힣])시\s*(공모|대회)|웹툰|슬로건|네이밍|논문|PR\s*아이디어")
+_DESIGN = re.compile(
+    r"디자인|사진|포스터|캐릭터|수기|에세이|로고|레터링|명칭|건축|미술|단편영화|보드게임|원고|출판|"
+    r"(?<![가-힣])시\s*(공모|대회)|웹툰|슬로건|네이밍|논문|PR\s*아이디어|"
+    r"영상\s*(공모|콘테스트|제)|숏폼|UCC|브이로그|vlog|카드뉴스|인스타툰|이모티콘|굿즈|표어|백일장|"
+    r"독후감|수필|웹소설|만화|일러스트|캘리그라피|작곡|음원",
+    re.I,
+)
 _IDEA = re.compile(r"아이디어|정책\s*제안|안전제안|제안\s*공모|명칭")
 _EVENT = re.compile(r"컨퍼런스|conference|박람회|세미나|강연|부트캠프|아카데미|입주기업|교정\s*서비스|이벤트|사업자\s*모집|배분사업|설명회|특강|워크숍|오리엔테이션")
 _CONTESTW = re.compile(r"공모|대회|경진|해커톤|챌린지|hackathon|콘테스트|어워드|jam", re.I)
-_OTHERUNI = re.compile(r"(?!예시)[가-힣]{2,}(대학교|대학|대)\s*(재학생|학부생|학생)\s*(전용|대상|만)?|(?!예시)[가-힣]{2,}(대학교|대)\s*(재학생|학부생)")
+_OTHERUNI_TITLE = re.compile(r"(?!예시)[가-힣]{2,}(?:대학교|대학|대)\s*(?:재학생|학부생|학생)\s*(?:전용|대상|만)?|(?!예시)[가-힣]{2,}(?:대학교|대)\s*(?:재학생|학부생|교내)")
+_OTHERUNI_HOST = re.compile(r"(?!예시)[가-힣]{2,}(?:대학교|대학)")
 
 
 def drop_reason(it):
     t, h = it["title"], it.get("host") or ""
-    if "univ" in it["src"] or "예시" in t:
+    if "univ" in it["src"] or "예시" in t or "예시" in h:
         return None
-    if _OTHERUNI.search(t) and re.search(r"재학생|학부생", t):
+    if _OTHERUNI_TITLE.search(t):
+        return "타학교전용"
+    if _OTHERUNI_HOST.search(h) and re.search(r"교내|재학생|학부생|학생\s*(?:전용|대상)", t):
         return "타학교전용"
     th = t + " " + h
-    if _OVERSEAS.search(th) and not re.search(r"korea|seoul|한국|서울", th, re.I):
+    if _OVERSEAS.search(th) and not re.search(r"korea|seoul|한국|서울|국내", th, re.I):
         return "해외"
     if not _HANGUL.search(th) and not _KOREA.search(th) and not re.search(r"hack:?on|AI Builders|dev korea|해커온", th, re.I):
         return "해외"

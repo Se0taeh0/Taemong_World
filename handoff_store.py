@@ -1,16 +1,11 @@
 """Cross-room work handoff ledger and FTS5 Korean search (guarded by relay.sharing)."""
 import re, time
 from pathlib import Path
+import tg_format
 
 
 def _fts_text(text):
-    cf = (text or '').casefold()
-    words = re.findall(r'[^\W_]{2,}', cf)
-    grams = []
-    for w in re.findall(r'[가-힣]{2,}', cf):
-        for i in range(len(w) - 1):
-            grams.append(w[i:i + 2])
-    return ' '.join(dict.fromkeys([*words, *grams]))[:8000]
+    return tg_format.fts_text(text)
 
 
 def init(r):

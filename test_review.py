@@ -13,6 +13,10 @@ class Review(unittest.TestCase):
         with r._db_lock, r.DB:
             for table in ('inbound','controls','tasks','journal','runs','kv','usage','changes','change_log','shared','shared_work','shared_fts'):
                 r.DB.execute('delete from '+table)
+        r.lane_rank._recent.clear()
+        qdir=r.DATA/'quota'
+        if qdir.is_dir():
+            for qf in qdir.glob('*.json'):qf.unlink(missing_ok=True)
         for ctx in (patch.object(r.control,'managed',True),
                     patch.dict(r.CONF,scheduled_claude='sonnet')):
             ctx.start();self.addCleanup(ctx.stop)
@@ -523,11 +527,15 @@ class Review(unittest.TestCase):
         res401=Mock(status=401)
         res_tok=Mock(status=200);res_tok.read.return_value=b'{"access_token":"freshTok"}'
         res_ok=Mock(status=200);res_ok.read.return_value=b'{"id":"m123"}'
+        a._GMAIL_TOKEN_CACHE.clear()
         with patch.dict(os.environ,GMAIL_ACCESS_TOKEN='oldTok',GMAIL_REFRESH_TOKEN='ref',GMAIL_CLIENT_ID='cid',GMAIL_CLIENT_SECRET='sec'), \
              patch.object(a.http.client,'HTTPSConnection') as hc:
             hc.return_value.getresponse.side_effect=[res401,res_tok,res_ok]
             self.assertTrue(a.api('gmail.googleapis.com','/gmail/v1/users/me/messages/send',{'raw':'x'}))
-            self.assertEqual(os.environ['GMAIL_ACCESS_TOKEN'],'freshTok')
+            self.assertEqual(os.environ['GMAIL_ACCESS_TOKEN'],'oldTok')
+            last_hdrs=hc.return_value.request.call_args_list[-1].args[3]
+            self.assertEqual(last_hdrs.get('Authorization'),'Bearer freshTok')
+        a._GMAIL_TOKEN_CACHE.clear()
         url='https://example.org/login';br=Mock();ctx=br.new_context.return_value
         page=ctx.new_page.return_value;ctx.pages=[page];page.frames=[1]
         page.url='https://example.org/login?next=/home'
@@ -1262,6 +1270,7 @@ class Review(unittest.TestCase):
         def cap_run(cmd,**kw):
             seen_cmds.append(cmd)
             return subprocess.CompletedProcess(cmd,0,ok_ev,'')
+        r.kv_set('mode:'+r.scope('-2:18273'),'develop')
         with patch.dict(r.CONF,agy_skip_permissions=True,effort='low'),patch.object(r.control,'run',side_effect=cap_run):
             sn=r.system_note(-2,18273,{'engine':'agy','model':'gemini-4-neon-high','name':'t'},room_mode='develop')
             self.assertNotIn('run_command(Bash)',sn);self.assertNotIn(':list,',sn)

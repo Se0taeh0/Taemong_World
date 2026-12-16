@@ -21,6 +21,28 @@ class Ranking(unittest.TestCase):
         with patch.object(rank.time,'monotonic',return_value=71):
             self.assertEqual(rank.select('x',self.lanes,{}),self.a)
 
+    def test_configurable_cooldown(self):
+        with patch.object(rank.time,'monotonic',return_value=10):
+            rank.observe('x',self.a,0,limited=True,cooldown=180)
+            self.assertEqual(rank.select('x',self.lanes,{}),self.b)
+        with patch.object(rank.time,'monotonic',return_value=100):
+            self.assertEqual(rank.select('x',self.lanes,{}),self.b)
+        with patch.object(rank.time,'monotonic',return_value=191):
+            self.assertEqual(rank.select('x',self.lanes,{}),self.a)
+
+    def test_missing_quota_ordering_and_per_lane_latency(self):
+        # Known healthy (<0.9) beats unknown (ratio is None)
+        self.assertEqual(rank.select('x',self.lanes,{self.b:0.4}),self.b)
+        # Unknown (ratio is None) beats >= 0.9 and >= 1.0
+        self.assertEqual(rank.select('x',self.lanes,{self.a:0.95}),self.b)
+        self.assertEqual(rank.select('x',self.lanes,{self.a:1.0}),self.b)
+        # Cold-start third lane does not disable latency comparison between measured healthy lanes
+        c=('B','agy','gemini')
+        for _ in range(3):
+            rank.observe('x',self.a,6)
+            rank.observe('x',self.b,2)
+        self.assertEqual(rank.select('x',[self.a,self.b,c],{self.a:0.2,self.b:0.2}),self.b)
+
     def test_latency(self):
         for _ in range(3):
             rank.observe('x',self.b,2)

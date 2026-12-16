@@ -15,8 +15,7 @@ def _page_parts(page_url):
 def _bad_ip(ip):
     if getattr(ip, 'ipv4_mapped', None) is not None and _bad_ip(ip.ipv4_mapped):
         return True
-    return (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
-            or ip.is_multicast or ip.is_unspecified)
+    return not ip.is_global
 
 
 def _sockets_blocked():
@@ -116,7 +115,8 @@ class Viewer:
             sel,val=extra
             if not isinstance(sel,str) or not isinstance(val,str) or 'password' in sel.lower():raise PermissionError()
             loc=p.locator(sel).first
-            if loc.get_attribute('type')=='password':raise PermissionError()
+            if (loc.get_attribute('type') or '').strip().lower()=='password':raise PermissionError()
+            if 'password' in (loc.get_attribute('autocomplete') or '').strip().lower():raise PermissionError()
             loc.fill(val)
             return True
         if op!='vault' or p_path!=urllib.parse.urlsplit(url).path or len(p.frames)!=1:raise PermissionError()

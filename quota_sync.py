@@ -158,9 +158,45 @@ def parse_claude_quota_limits(text, now_ts=None):
         if pct is None:
             continue
         rlt = str(ql.get('rateLimitType') or '')
-        wname = 'five_hour' if 'five' in rlt else ('weekly' if 'seven' in rlt or 'week' in rlt else 'five_hour')
+        if 'five' in rlt:
+            wname = 'five_hour'
+        elif 'seven' in rlt or 'week' in rlt:
+            wname = 'weekly'
+        else:
+            wname = 'five_hour'
         windows[wname] = {'remaining_pct': pct, 'reset_at': reset}
     return windows
+
+
+def read_claude_session_quota(claude_dir, now_ts=None):
+    base = Path(claude_dir)
+    if base.is_symlink() or not base.is_dir():
+        return None
+    dated = []
+    for p in base.rglob('*.jsonl'):
+        try:
+            if p.is_symlink():
+                continue
+            dated.append((p.stat().st_mtime, p))
+        except OSError:
+            continue
+    dated.sort(key=lambda x: x[0], reverse=True)
+    for _, f in dated[:5]:
+        try:
+            sz = f.stat().st_size
+            if sz > 131072:
+                with f.open('rb') as fh:
+                    fh.seek(sz - 131072)
+                    tail = fh.read().decode(errors='replace')
+                wins = parse_claude_quota_limits(tail, now_ts)
+                if wins:
+                    return wins
+            wins = parse_claude_quota_limits(f.read_text(errors='replace'), now_ts)
+            if wins:
+                return wins
+        except OSError:
+            continue
+    return None
 
 
 def _atomic_write(path, payload):
@@ -192,7 +228,7 @@ def sync(data_dir, conf, acc, run_fn=None):
     updated = {}
     with contextlib.closing(sqlite3.connect(data_dir / 'state.db', timeout=5)) as db:
         rows = db.execute(
-            'select model, coalesce(sum(inputs+outputs),0) from usage where day=? and account=? group by model',
+            'select model, coalesce(sum(coalesce(inputs,0)+coalesce(outputs,0)),0) from usage where day=? and account=? group by model',
             (today, acc),
         ).fetchall()
     for provider in enabled:
@@ -241,18 +277,31 @@ def sync(data_dir, conf, acc, run_fn=None):
                 pct = first_min['remaining_pct']
                 reset_at = first_min['reset_at']
                 src = 'codex_session'
+        elif provider == 'claude':
+            cl_dirs = conf.get('claude_session_dirs') if isinstance(conf.get('claude_session_dirs'), dict) else {}
+            s_dir = Path(cl_dirs[acc]) if acc in cl_dirs else (data_dir / 'login' / acc / 'projects')
+            windows = read_claude_session_quota(s_dir, now_ts)
+            if windows:
+                first_min = min(windows.values(), key=lambda w: w['remaining_pct'])
+                pct = first_min['remaining_pct']
+                reset_at = first_min['reset_at']
+                src = 'claude_session'
         if pct is None and isinstance(budgets.get(provider), int) and budgets[provider] > 0:
             used = sum(tot for m, tot in rows if str(m).startswith(provider + ':'))
             pct = round(max(0.0, 100.0 * (1.0 - used / budgets[provider])), 1)
             reset_at = _next_kst_midnight(now_dt)
             src = 'local_budget'
         if pct is not None and 0.0 <= pct <= 100.0 and (reset_at is None or reset_at > now_ts):
+            try:
+                ttl = max(600, int(conf.get('quota_ttl_s') or 600))
+            except (TypeError, ValueError):
+                ttl = 600
             payload = {
                 'provider': provider,
                 'account': slot,
                 'remaining_pct': pct,
                 'as_of': now_ts,
-                'expires_at': now_ts + 300,
+                'expires_at': now_ts + ttl,
                 'reset_at': reset_at,
                 'source': src,
             }

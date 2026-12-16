@@ -5,6 +5,7 @@ from email.policy import SMTP
 _SSL_CTX = ssl.create_default_context()
 _ORIG_HTTPS_CONN = http.client.HTTPSConnection
 _GMAIL_LOCK = threading.Lock()
+_GMAIL_TOKEN_CACHE = {}
 
 
 def _https_conn(host, timeout=20):
@@ -13,12 +14,26 @@ def _https_conn(host, timeout=20):
     return http.client.HTTPSConnection(host, timeout=timeout)
 
 
-def origin(url):
+def _blocked_domains(blocked_hosts=None):
+    if blocked_hosts is None:
+        raw = os.environ.get('RELAY_BLOCKED_DOMAINS', '')
+        items = [x.strip().lower().lstrip('.') for x in raw.split(',') if x.strip()]
+    elif isinstance(blocked_hosts, str):
+        items = [x.strip().lower().lstrip('.') for x in blocked_hosts.split(',') if x.strip()]
+    else:
+        items = [str(x).strip().lower().lstrip('.') for x in blocked_hosts if str(x).strip()]
+    return tuple(items)
+
+
+def origin(url, blocked_hosts=None):
     if not re.fullmatch(r'https://[a-z0-9.-]+(?:/[A-Za-z0-9_./~-]*)?',url):
         raise ValueError('HTTPS required')
     host=urllib.parse.urlsplit(url).hostname
-    if not re.fullmatch(r'(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}',host) or host.endswith('info.univ.ac.kr'):
+    if not re.fullmatch(r'(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}',host):
         raise ValueError('blocked host')
+    for dom in _blocked_domains(blocked_hosts):
+        if host == dom or host.endswith('.' + dom):
+            raise ValueError('blocked host')
     return 'https://'+host
 
 
@@ -45,7 +60,10 @@ class Rejected(Exception):pass
 
 def _refresh_gmail(failed_tok=None):
     with _GMAIL_LOCK:
-        cur=os.environ.get('GMAIL_ACCESS_TOKEN')
+        env_access=os.environ.get('GMAIL_ACCESS_TOKEN','')
+        env_refresh=os.environ.get('GMAIL_REFRESH_TOKEN','')
+        cache_key=(env_access,env_refresh)
+        cur=_GMAIL_TOKEN_CACHE.get(cache_key) or env_access
         if failed_tok and cur and cur!=failed_tok:
             return cur
         creds={k:os.environ.get(k) for k in ('GMAIL_REFRESH_TOKEN','GMAIL_CLIENT_ID','GMAIL_CLIENT_SECRET')}
@@ -59,7 +77,9 @@ def _refresh_gmail(failed_tok=None):
             if res.status!=200:return None
             tok=json.loads(res.read(65536)).get('access_token')
             if not isinstance(tok,str) or not tok:return None
-            os.environ['GMAIL_ACCESS_TOKEN']=tok
+            if len(_GMAIL_TOKEN_CACHE)>=32 and cache_key not in _GMAIL_TOKEN_CACHE:
+                _GMAIL_TOKEN_CACHE.pop(next(iter(_GMAIL_TOKEN_CACHE)))
+            _GMAIL_TOKEN_CACHE[cache_key]=tok
             return tok
         finally:conn.close()
 
@@ -67,10 +87,15 @@ def _refresh_gmail(failed_tok=None):
 def api_call(host,method,path,payload=None,max_bytes=200000):
     gmail=host=='gmail.googleapis.com'
     if not gmail and host!='api.notion.com':raise ValueError()
-    token=os.environ.get('GMAIL_ACCESS_TOKEN') if gmail else os.environ['NOTION_TOKEN']
-    if gmail and not token:
-        token=_refresh_gmail()
-        if not token:raise KeyError('GMAIL_ACCESS_TOKEN')
+    if gmail:
+        cache_key=(os.environ.get('GMAIL_ACCESS_TOKEN',''),os.environ.get('GMAIL_REFRESH_TOKEN',''))
+        with _GMAIL_LOCK:
+            token=_GMAIL_TOKEN_CACHE.get(cache_key) or cache_key[0]
+        if not token:
+            token=_refresh_gmail()
+            if not token:raise KeyError('GMAIL_ACCESS_TOKEN')
+    else:
+        token=os.environ['NOTION_TOKEN']
     body=json.dumps(payload).encode() if payload is not None else None
     for attempt in range(2):
         headers={'Authorization':'Bearer '+token}
@@ -311,13 +336,17 @@ def ssh_copy(host_cfg,direction,remote_path,local_path,work_root,run_fn=None,tim
     if direction not in ('get','put'):raise ValueError('invalid direction')
     if type(remote_path) is not str or not remote_path.strip() or len(remote_path)>500:
         raise ValueError('invalid remote path')
-    if remote_path.startswith('-') or any(c in remote_path for c in '\0\r\n:;&|`$()<>*?[]{}\'"\\') or '..' in remote_path.split('/'):
+    if remote_path.startswith(('-', '~')) or any(c in remote_path for c in '\0\r\n:;&|`$()<>*?[]{}\'"\\') or '..' in remote_path.split('/'):
         raise ValueError('invalid remote path')
     if any(ch.isspace() for ch in remote_path):
         raise ValueError('invalid remote path')
     allowed_roots=host_cfg.get('allowed_paths')
-    if isinstance(allowed_roots,list) and allowed_roots:
-        if not any(remote_path==p or remote_path.startswith(p.rstrip('/')+'/') for p in allowed_roots if isinstance(p,str)):
+    unrestricted=host_cfg.get('allow_unrestricted_paths') is True
+    if not isinstance(allowed_roots,list) or not any(isinstance(p,str) and p.strip() for p in allowed_roots):
+        if not unrestricted:
+            raise PermissionError('allowed_paths required')
+    else:
+        if not any(remote_path==p or remote_path.startswith(p.rstrip('/')+'/') for p in allowed_roots if isinstance(p,str) and p.strip()):
             raise PermissionError('remote path outside whitelist')
     root=work_root.resolve();loc=local_path.resolve()
     if not loc.is_relative_to(root) or loc==root or '.hermes' in loc.parts:raise PermissionError('unsafe local path')

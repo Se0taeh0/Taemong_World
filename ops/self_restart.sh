@@ -55,6 +55,13 @@ fi
 if ! [[ "$WAIT_TIMEOUT" =~ ^[0-9]+$ ]] || [ "$WAIT_TIMEOUT" -lt 1 ] || [ "$WAIT_TIMEOUT" -gt 3600 ]; then
   WAIT_TIMEOUT=900
 fi
+case "$SERVICE" in
+  taemong-relay.service|telegram-agent-relay.service) ;;
+  *) echo "unsupported service: $SERVICE" >&2; exit 2 ;;
+esac
+case "$DATA_DIR" in
+  -*|"") echo "invalid data dir: $DATA_DIR" >&2; exit 2 ;;
+esac
 
 DB="$DATA_DIR/state.db"
 LOCK="$DATA_DIR/restart.lock"

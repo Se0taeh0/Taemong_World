@@ -18,6 +18,10 @@
     "report": "-2:5"
   },
   "share_rooms": [],
+  "excluded_share_topics": [
+    "4837",
+    "6707"
+  ],
   "peer_rooms": {},
   "limits": {},
   "quota_providers": [],

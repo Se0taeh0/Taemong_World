@@ -1,0 +1,14 @@
+[Unit]
+Description=Telegram Agent Relay Web Dashboard
+After=network-online.target telegram-agent-relay.service
+
+[Service]
+WorkingDirectory=__WORKDIR__
+Environment=RELAY_SERVICE=telegram-agent-relay.service
+EnvironmentFile=__WORKDIR__/data/dashboard.env
+ExecStart=__WORKDIR__/.venv/bin/python3 -I -B __WORKDIR__/dashboard.py --host __DASH_HOST__ --port __DASH_PORT__ --allow-control
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

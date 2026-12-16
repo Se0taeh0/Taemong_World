@@ -65,9 +65,11 @@ class Integration(unittest.TestCase):
             self.gate('/vault site');self.assertEqual(f.call_args.args[0],('vault','site','https://example.org'))
             self.assertNotIn('sensitive result',str(self.t.events))
     def test_model(self):
-        self.send('/model',-2,10);data=self.t.data()
-        self.assertIn('권한',self.t.click(data,chat=-2,tid=11))
-        self.t.click(data,chat=-2,tid=10);self.assertIn('권한',self.t.click(data,chat=-2,tid=10))
+        self.send('/model',-2,10);prov=self.t.data()
+        self.assertIn('권한',self.t.click(prov,chat=-2,tid=11))
+        self.t.click(prov,chat=-2,tid=10)
+        mod_btn=next(k for m,k in reversed(self.t.events) if m=='editMessageText' and 'reply_markup' in k)['reply_markup']['inline_keyboard'][0][0]['callback_data']
+        self.t.click(mod_btn,chat=-2,tid=10);self.assertIn('권한',self.t.click(mod_btn,chat=-2,tid=10))
         self.assertTrue(r.kv_get('model:'+r.scope('-2:10')))
     def test_claude(self):
         r.CONF['limits']={'claude:sonnet':10}
@@ -117,8 +119,14 @@ class Integration(unittest.TestCase):
         for n,v in [('a','outdated'),('a','same'),('b','same')]:r.clean_assets('x','memory',n,v)
         self.assertEqual(list(r.clean_assets('x')['memory'].values()),['same'])
     def test_origins(self):
-        for url in ['https://example.org@bad.org','http://example.org','https://example.ac.kr/','https://example.org:81/','https://example.org\\bad.org','https://example.org/?token=fake']:
+        for url in ['https://example.org@bad.org','http://example.org','https://example.org:81/','https://example.org\\bad.org','https://example.org/?token=fake']:
             with self.assertRaises(ValueError):a.origin(url)
+        with self.assertRaises(ValueError):
+            a.origin('https://blocked.example.com/login',blocked_hosts=['blocked.example.com'])
+        with patch.dict(os.environ,RELAY_BLOCKED_DOMAINS='blocked.example.net'):
+            with self.assertRaises(ValueError):
+                a.origin('https://sub.blocked.example.net/')
+            self.assertEqual(a.origin('https://example.org/ok'),'https://example.org')
     def test_peercred(self):
         x,y=socket.socketpair()
         with x,y:self.assertEqual(a.peer(x),os.getuid())

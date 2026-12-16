@@ -41,6 +41,33 @@ class MemoryRank(unittest.TestCase):
             self.assertLessEqual(len(result),1750)
             self.assertNotIn('FILTER_ME',result)
 
+    def test_matches_beyond_4096_chars(self):
+        long_body = ('앞부분배경설명 ' * 700) + '장거리매칭키워드끝'
+        self.assertGreater(len(long_body), 4500)
+        hits = list(memory_rank.rank('장거리매칭키워드끝', [('deep', long_body, '[m] ', 80)]))
+        self.assertEqual(len(hits), 1)
+        self.assertIn('장거리매칭키워드끝', hits[0])
+        self.assertLessEqual(len(hits[0]) - len('[m] '), 80)
+
+    def test_snippet_truncation_stays_within_cap(self):
+        mid_body = 'a' * 100 + '특수키워드' + 'b' * 100
+        hits = list(memory_rank.rank('특수키워드', [('m', mid_body, '[p] ', 20)]))
+        self.assertEqual(len(hits), 1)
+        snippet = hits[0][len('[p] '):]
+        self.assertTrue(snippet.startswith('…'))
+        self.assertLessEqual(len(snippet), 20)
+        self.assertIn('특수키워드', snippet)
+
+        tail_body = 'a' * 100 + '끝매칭'
+        tail_hits = list(memory_rank.rank('끝매칭', [('m', tail_body, '', 12)]))
+        self.assertEqual(len(tail_hits), 1)
+        self.assertLessEqual(len(tail_hits[0]), 12)
+        self.assertIn('끝매칭', tail_hits[0])
+
+        tiny_hits = list(memory_rank.rank('특수키워드', [('m', mid_body, '', 1)]))
+        self.assertEqual(len(tiny_hits), 1)
+        self.assertLessEqual(len(tiny_hits[0]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

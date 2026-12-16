@@ -83,6 +83,18 @@ def intake(u):
             db.execute('update inbound set cb=2 where id=?',(uid,))
             db.execute('insert or replace into controls values(?,?)',(uid,akey[1]))
             return
+    elif not is_edit and op not in FAST:
+        sc=r.scope(room)
+        new_txt=(msg.get('text') or msg.get('caption') or '').strip()
+        has_media=any(msg.get(k) for k in ('photo','document','audio','voice','video'))
+        if (new_txt and not new_txt.startswith('/') and not has_media
+                and len(new_txt)<=2000 and not r.SECRET.search(new_txt)):
+            running=[k for k,j in list(active.items()) if k[0]==sc and j.model and not j.stop.is_set()]
+            if running:
+                target_n=max(k[1] for k in running)
+                db.execute('update inbound set cb=2 where id=?',(uid,))
+                db.execute('insert or replace into controls values(?,?)',(uid,target_n))
+                return
     if op in FAST:
         db.execute('update inbound set cb=2 where id=?',(uid,))
         n=target(room,op,arg)
@@ -158,9 +170,14 @@ def fast(room,op,arg,uid):
     if op=='/status':
         chat,tid=map(int,room.split(':'))
         rt=r.route_for(chat,tid)
+        disp_mod=rt['model']
+        if rt.get('engine')=='agy' and hasattr(r,'_resolve_agy'):
+            disp_mod,_=r._resolve_agy(disp_mod,rt)
+        eff=r.global_reasoning() if hasattr(r,'global_reasoning') else ''
+        eff_tag=f' · 추론 {eff}' if eff else ''
         sid=r.db_get_session(room,rt['engine']) or '없음'
         pending_tag=' · 재시작 대기 중' if getattr(r,'_is_restart_pending',lambda:False)() else ''
-        head=f"방 {room} · 엔진 {rt['engine']}/{rt['model']} · 모드 {mode(room)} · 세션 {sid} · 동시실행 {len(r.RUNNING)}/{r.MAX_PAR}{pending_tag}"
+        head=f"방 {room} · 엔진 {rt['engine']}/{disp_mod}{eff_tag} · 모드 {mode(room)} · 세션 {sid} · 동시실행 {len(r.RUNNING)}/{r.MAX_PAR}{pending_tag}"
         with lock,db:return head+'\n'+report(scope,arg)
     with lock,db:
         if op=='/jobs':return report(scope,arg)
@@ -327,30 +344,35 @@ def execute(tg,msg,room,j):
 
 def handle(tg,msg):
     room=owner(msg);op,arg=parse(msg);uid=getattr(r.meter,'update',None)
-    if msg.get('_edited') and room and op not in FAST and uid is not None:
+    if room and op not in FAST and uid is not None:
         with lock,db:
             crow=db.execute('select target from controls where uid=?',(uid,)).fetchone()
         if crow:
-            if r._check_msg_dedup(room,msg,peek=True):
+            if msg.get('_edited') and r._check_msg_dedup(room,msg,peek=True):
                 with lock,db:
                     db.execute('delete from controls where uid=?',(uid,))
                 return
             n=crow[0]
             new_txt=(msg.get('text') or msg.get('caption') or '').strip()[:1980]
-            result=fast(room,'/steer',f'#{n} (수정된 메시지) {new_txt}',uid)
+            tag='(수정된 메시지)' if msg.get('_edited') else '(추가 지시)'
+            result=fast(room,'/steer',f'#{n} {tag} {new_txt}',uid)
             if '중단 요청' in result:
                 r.effect()
-                r._check_msg_dedup(room,msg)
+                if msg.get('_edited'):
+                    r._check_msg_dedup(room,msg)
                 chat,tid=map(int,room.split(':'))
-                tg.call('sendMessage',chat_id=chat,message_thread_id=tid or None,text='✏️ 수정 반영 중… ('+result+')',_to=4)
+                prefix='✏️ 수정 반영 중… (' if msg.get('_edited') else '💬 추가 지시 반영 중… ('
+                tg.call('sendMessage',chat_id=chat,message_thread_id=tid or None,text=prefix+result+')',_to=4)
                 return
             # Original task already finished/unsteerable before fast worker ran:
             # Never run a full model turn on the single cb=2 fast lane; re-queue to cb=0.
             with lock,db:
                 db.execute('delete from controls where uid=?',(uid,))
-                if not db.execute('select 1 from tasks where uid=?',(uid,)).fetchone():
+                trow=db.execute('select state from tasks where uid=?',(uid,)).fetchone()
+                if not trow:
                     register(room,uid)
-                db.execute("update inbound set cb=0,state='queued',tries=0,ready=0 where id=?",(uid,))
+                if not trow or trow[0]=='queued':
+                    db.execute("update inbound set cb=0,state='queued',tries=0,ready=0 where id=?",(uid,))
             if hasattr(r,'_queue_cond'):
                 with r._queue_cond:
                     r._queue_gen=getattr(r,'_queue_gen',0)+1

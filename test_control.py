@@ -113,4 +113,130 @@ class Tests(unittest.TestCase):
     def test_secret(self):
         self.send('password=hiddenXYZ',311);self.send('/jobs',311);self.assertNotIn('hiddenXYZ',str(self.t.events)+str(list(r.DB.execute('select * from journal'))))
 
+    def test_stale_live_steer_requeue_no_duplicate_tasks(self):
+        sc=r.scope('-2:314')
+        key=(sc,1)
+        j=r.control.Job(key);j.model=True
+        with r._db_lock,r.DB:
+            r.DB.execute('insert into tasks values(?,?,?,?,?)',(sc,1,499,'running','research'))
+            r.control.active[key]=j
+        try:
+            uid=int(r.kv_get('offset',500))
+            r.enqueue([dict(update_id=uid,message=msg('추가 지시 내용',314))])
+            with r._db_lock:
+                cb_row=r.DB.execute('select cb,state from inbound where id=?',(uid,)).fetchone()
+                ctrl_row=r.DB.execute('select target from controls where uid=?',(uid,)).fetchone()
+            self.assertEqual(cb_row,(2,'queued'))
+            self.assertEqual(ctrl_row,(1,))
+        finally:
+            with r._db_lock,r.DB:
+                r.control.active.pop(key,None)
+                r.DB.execute("update tasks set state='success' where room=? and n=?",key)
+        # Original task finished before cb=2 fast lane ran -> re-queues cleanly to cb=0 with 1 tasks row
+        self.assertTrue(r.dispatch_one(self.t,2,only_id=uid))
+        with r._db_lock:
+            cb_row2=r.DB.execute('select cb,state from inbound where id=?',(uid,)).fetchone()
+            t_rows=r.DB.execute('select room,state from tasks where uid=?',(uid,)).fetchall()
+            ctrl_row2=r.DB.execute('select 1 from controls where uid=?',(uid,)).fetchone()
+        self.assertEqual(cb_row2,(0,'queued'))
+        self.assertEqual(t_rows,[(sc,'queued')])
+        self.assertIsNone(ctrl_row2)
+
+        # Pre-existing tasks row for uid must not raise IntegrityError or duplicate rows on stale re-queue
+        uid2=uid+1
+        with r._db_lock,r.DB:
+            r.DB.execute("insert into inbound(id,payload,cb,state) values(?,?,2,'running')",(uid2,json.dumps(dict(update_id=uid2,message=msg('후속',314)))))
+            r.DB.execute('insert or replace into controls values(?,?)',(uid2,1))
+            r.DB.execute('insert into tasks values(?,?,?,?,?)',(sc,99,uid2,'cancelled','research'))
+        r.meter.update=uid2
+        try:
+            r.control.handle(self.t,msg('후속',314))
+        finally:
+            r.meter.update=None
+        with r._db_lock:
+            self.assertEqual(r.DB.execute('select count(*) from tasks where uid=?',(uid2,)).fetchone(),(1,))
+            self.assertEqual(r.DB.execute('select state from inbound where id=?',(uid2,)).fetchone(),('running',))
+
+    def test_deferred_card_late_close_and_draft_streamer_timeout(self):
+        import work_card
+        entered=threading.Event();release=threading.Event();late_calls=[]
+        def slow_send(lbl):
+            entered.set();release.wait(2);return 77
+        dc=work_card.DeferredCard(slow_send,lambda m,l:True,delay_s=60,late_close_fn=lambda m,lbl:late_calls.append((m,lbl)))
+        th=threading.Thread(target=dc.ensure,args=('작업중',),daemon=True);th.start()
+        self.assertTrue(entered.wait(1))
+        self.assertIsNone(dc.close(final_label='⚠️ 실패'))
+        release.set();th.join(1)
+        self.assertEqual(late_calls,[(77,'⚠️ 실패')])
+
+        # 1-arg late_close_fn backward compatibility
+        late1=[]
+        dc1=work_card.DeferredCard(lambda l:88,lambda m,l:True,delay_s=60,late_close_fn=lambda m:late1.append(m))
+        dc1.closed=True
+        dc1._creating=False
+        # Simulate slow send via lock race
+        e2=threading.Event();r2=threading.Event()
+        dc2=work_card.DeferredCard(lambda l:(e2.set(),r2.wait(2),89)[2],lambda m,l:True,delay_s=60,late_close_fn=lambda m:late1.append(m))
+        th2=threading.Thread(target=dc2.ensure,args=('init',),daemon=True);th2.start()
+        self.assertTrue(e2.wait(1));dc2.close('⚠️ 오류');r2.set();th2.join(1)
+        self.assertEqual(late1,[89])
+
+        # DraftStreamer timeout refuses edit_in_place and deletes mid only after in-flight edit finishes
+        edit_entered=threading.Event();edit_release=threading.Event()
+        edits=[];deleted=[];deleted_ev=threading.Event()
+        def ds_edit(m,t):
+            edits.append((m,t))
+            if t.endswith(' ▍'):
+                edit_entered.set()
+                edit_release.wait(10)
+            return True
+        def ds_del(m):
+            deleted.append(m);deleted_ev.set()
+        ds=work_card.DraftStreamer(lambda t:301,ds_edit,ds_del,throttle_s=0.3,min_chars=5,async_flush=True)
+        # Dead worker reference must be respawned cleanly on feed()
+        dead_w=threading.Thread(target=lambda:None)
+        dead_w.start();dead_w.join()
+        ds._worker=dead_w
+        ds.feed({'step_update':{'step_type':'agent_response','text_delta':'첫번째 프리뷰 텍스트'}})
+        for _ in range(50):
+            if ds.mid==301 and not ds._flushing:break
+            time.sleep(.02)
+        self.assertEqual(ds.mid,301)
+        ds.last_flush=0
+        ds.feed({'step_update':{'step_type':'agent_response','text_delta':'두번째 업데이트 텍스트'}})
+        self.assertTrue(edit_entered.wait(1))
+        fake_now=[0.0]
+        def fake_mono():
+            fake_now[0]+=6.0
+            return fake_now[0]
+        with patch.object(work_card.time,'monotonic',side_effect=fake_mono):
+            res=ds.finalize('최종 답변')
+        self.assertFalse(res)
+        self.assertTrue(ds._timed_out)
+        self.assertEqual(deleted,[])
+        self.assertFalse(any(t=='최종 답변' for _,t in edits))
+        edit_release.set()
+        self.assertTrue(deleted_ev.wait(2))
+        self.assertEqual(deleted,[301])
+
+    def test_quota_sync_ttl_and_claude_session_quota(self):
+        import quota_sync, quota_view
+        pdir=r.DATA/'login'/'A'/'projects'/'demo'
+        pdir.mkdir(parents=True,exist_ok=True)
+        future=time.time()+7200
+        (pdir/'sess.jsonl').write_text(
+            json.dumps({'quotaLimits':{'status':'allowed','utilization':0.25,'resetsAt':future,'rateLimitType':'five_hour'}})+'\n'
+        )
+        self.addCleanup(lambda: __import__('shutil').rmtree(r.DATA/'login'/'A'/'projects',ignore_errors=True))
+        out=quota_sync.sync(r.DATA,{'quota_providers':['claude']},'A')
+        self.assertIn('claude',out)
+        self.assertEqual(out['claude']['source'],'claude_session')
+        self.assertGreaterEqual(out['claude']['expires_at']-out['claude']['as_of'],600)
+        qtxt=quota_view.format_quota(r.DATA,{'quota_providers':['claude']},'claude','A',r.KST)
+        self.assertIn('최근 세션 기준',qtxt)
+        # Must remain valid at +450s (within max_age=600) instead of prematurely expiring at 300s
+        with patch.object(quota_view.time,'time',return_value=out['claude']['as_of']+450):
+            util=quota_view.read_quota_utilization(r.DATA,'claude','A')
+            self.assertAlmostEqual(util,0.25,places=3)
+
 if __name__=='__main__':unittest.main()

@@ -37,7 +37,7 @@ def rank(query, entries):
     for name,body,prefix,cap in entries:
         text = normalize(name+' '+body)
         exact = query in text
-        vector = features(text[:4096])
+        vector = features(text)
         if not exact and not q.keys() & vector.keys():
             continue
         df.update(vector.keys())
@@ -52,9 +52,17 @@ def rank(query, entries):
 
     for _,_,body,prefix,cap in sorted(docs,key=score,reverse=True):
         if len(body)>cap:
-            pos = body.casefold().find(query)
-            if pos<0:
-                pos = max((body.casefold().find(w) for w in q), default=0)
-            start = min(len(body)-cap,max(0,pos-cap//3))
-            body = ('…' if start else '')+body[start:start+cap]
+            if cap <= 0:
+                body = ''
+            else:
+                pos = body.casefold().find(query)
+                if pos<0:
+                    pos = max((body.casefold().find(w) for w in q), default=0)
+                start = min(len(body)-cap,max(0,pos-cap//3))
+                if start:
+                    keep = max(0, cap - 1)
+                    start = min(len(body) - keep, max(0, pos - keep // 3)) if keep else len(body)
+                    body = '…' + body[start:start + keep]
+                else:
+                    body = body[:cap]
         yield prefix+body

@@ -136,7 +136,11 @@ def worker(r,tg):
     while not r._draining.is_set():
         try:
             retry(r,tg)
-            if not r._draining.is_set():
+            if (
+                not r._draining.is_set()
+                and not getattr(r, '_is_restart_pending', lambda: False)()
+                and not getattr(r, '_restart_lock_held', lambda: False)()
+            ):
                 if r.kv_get('restart_notify'):
                     r._notify_restart(tg)
                 if r.kv_get('interrupted_notify'):

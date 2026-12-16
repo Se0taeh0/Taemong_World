@@ -10,12 +10,15 @@ import sys
 import time
 
 
-def _kv_clear_pending(db_path):
+def _kv_clear_pending(db_path, clear_notify=False):
     if not os.path.isfile(db_path):
         return
     try:
         with sqlite3.connect(db_path, timeout=5) as db:
+            db.execute('BEGIN IMMEDIATE')
             db.execute("delete from kv where k='restart_pending'")
+            if clear_notify:
+                db.execute("delete from kv where k='restart_notify'")
     except Exception:
         pass
 
@@ -43,7 +46,7 @@ def _kv_refresh_notify(db_path):
 def _service_is_active(service):
     try:
         r = subprocess.run(
-            ['systemctl', '--user', 'is-active', service],
+            ['systemctl', '--user', 'is-active', '--', service],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=5,
@@ -55,7 +58,7 @@ def _service_is_active(service):
 
 
 def _systemctl_restart(service):
-    return subprocess.run(['systemctl', '--user', 'restart', service]).returncode
+    return subprocess.run(['systemctl', '--user', 'restart', '--', service]).returncode
 
 
 def _is_forced(db_path):
@@ -230,7 +233,7 @@ def run_worker(
         return rc
     finally:
         if not restarted_ok:
-            _kv_clear_pending(db_path)
+            _kv_clear_pending(db_path, clear_notify=True)
         try:
             fcntl.flock(lock_f, fcntl.LOCK_UN)
         except OSError:
