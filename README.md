@@ -86,6 +86,18 @@ set -a && source data/relay.env && set +a
 .venv/bin/python3 -I -B relay.py
 ```
 
+### Lightweight Web Dashboard
+
+Inspect live room states, provider quota gauges, usage charts, memory/history search, cron status, and logs from your browser (zero extra dependencies, strictly read-only SQLite access):
+
+```bash
+python3 dashboard.py --port 8787
+# Optional: protect with a token and/or enable safe restart button
+DASHBOARD_TOKEN=my-secret python3 dashboard.py --port 8787 --allow-control
+```
+
+Open `http://127.0.0.1:8787` (use SSH port forwarding `ssh -L 8787:127.0.0.1:8787 user@server` when running on a remote host).
+
 ---
 
 ## Configuration (`data/routes.json`)
@@ -153,6 +165,7 @@ The test suite runs offline in isolated temporary copies with network syscalls b
 | `recovery.py` / `scripts/restart_guard.py` | Post-restart recovery notifications & drain-safe restart worker |
 | `ops/` | Systemd unit template and self-restart / operational scripts |
 | `setup.sh` / `offline.sh` | Interactive installer and seccomp-isolated test runner |
+| `dashboard.py` | Standalone zero-dependency web dashboard (overview, quotas, rooms, charts, search, logs) |
 
 ---
 

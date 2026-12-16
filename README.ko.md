@@ -86,6 +86,18 @@ set -a && source data/relay.env && set +a
 .venv/bin/python3 -I -B relay.py
 ```
 
+### 경량 웹 대시보드
+
+외부 패키지 없이 브라우저에서 방별 상태, AI 엔진 잔여 한도 게이지, 일별 사용량 차트, 기억·대화 검색, 크론 결과, 실시간 로그를 한눈에 볼 수 있습니다 (SQLite 읽기 전용 접속으로 봇 동작에 영향 없음):
+
+```bash
+python3 dashboard.py --port 8787
+# 선택: 접속 토큰 보호 및 안전 재시작 버튼 활성화
+DASHBOARD_TOKEN=my-secret python3 dashboard.py --port 8787 --allow-control
+```
+
+브라우저에서 `http://127.0.0.1:8787` 접속 (원격 서버에서는 `ssh -L 8787:127.0.0.1:8787 user@server` 포트포워딩으로 안전하게 접속하세요).
+
 ---
 
 ## 주요 설정 (`data/routes.json`)
@@ -153,6 +165,7 @@ set -a && source data/relay.env && set +a
 | `recovery.py` / `scripts/restart_guard.py` | 재시작 복구 알림 및 드레인 보호 재시작 워커 |
 | `ops/` | systemd 서비스 템플릿 및 자체 재시작/운영 스크립트 |
 | `setup.sh` / `offline.sh` | 대화형 설치 스크립트 및 seccomp 격리 테스트 러너 |
+| `dashboard.py` | 독립형 경량 웹 대시보드 (상태·한도·방 현황·사용량 차트·기억 검색·로그) |
 
 ---
 
