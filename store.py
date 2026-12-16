@@ -1,0 +1,209 @@
+import json, re, sqlite3, threading, time, uuid
+from contextlib import closing
+from pathlib import Path
+SECRET = re.compile(r'(?i)authorization\s*[:=]|bearer\s+\S+|(?:password|passwd|비밀번호|(?:api|private)[_-]?key|token|secret)\s*["\x27]?\s*[:=]|BEGIN .*PRIVATE KEY|\bsk-[\w-]{16,}|\d{7,}:\w[\w-]{25,}')
+_init_lock = threading.Lock()
+_initialized = set()
+_tls = threading.local()
+
+
+def _open_db(path):
+    db = sqlite3.connect(path,timeout=5)
+    db.execute('PRAGMA busy_timeout=5000')
+    db.execute('PRAGMA synchronous=NORMAL')
+    db.execute('PRAGMA temp_store=MEMORY')
+    db.execute('PRAGMA cache_size=-4000')
+    key = str(path.resolve())
+    if key not in _initialized or not path.exists():
+        with _init_lock:
+            if db.execute('PRAGMA journal_mode').fetchone()[0].lower()!='wal':
+                db.execute('PRAGMA journal_mode=WAL')
+            db.executescript('CREATE TABLE IF NOT EXISTS history(\n seq INTEGER PRIMARY KEY, origin TEXT UNIQUE NOT NULL, room TEXT NOT NULL,\n ts REAL NOT NULL, role TEXT NOT NULL, body TEXT NOT NULL);\n CREATE INDEX IF NOT EXISTS room_time ON history(room,ts DESC,seq DESC);\n CREATE TABLE IF NOT EXISTS handoff(scope TEXT PRIMARY KEY, body TEXT NOT NULL);')
+            _initialized.add(key)
+    return db
+
+
+def _cached_db(root):
+    path = root/'history.sqlite3'
+    key = str(path.resolve())
+    cache = getattr(_tls, 'conns', None)
+    if cache is None:
+        cache = _tls.conns = {}
+    try:
+        st = path.stat()
+        ident = (st.st_dev, st.st_ino)
+    except OSError:
+        ident = None
+    hit = cache.get(key)
+    if hit is not None:
+        db, prev_ident = hit
+        if ident is not None and ident == prev_ident:
+            return db
+        try: db.close()
+        except Exception: pass
+        cache.pop(key, None)
+    db = _open_db(path)
+    try:
+        st = path.stat()
+        ident = (st.st_dev, st.st_ino)
+    except OSError:
+        ident = None
+    if len(cache) > 8:
+        old_k, (old_db, _) = next(iter(cache.items()))
+        cache.pop(old_k, None)
+        try: old_db.close()
+        except Exception: pass
+    cache[key] = (db, ident)
+    return db
+
+
+def connect(root):
+    return _open_db(root/'history.sqlite3')
+
+
+def insert(db,room,role,text,ts,origin):
+    if not re.fullmatch(r'-?[0-9]+:[0-9]+:(?:owner-[0-9]+|shared)',room) or role not in ('user','assistant'):
+        raise ValueError('bad room/role')
+    if not isinstance(text,str) or not text.strip() or len(text)>100000 or SECRET.search(text):
+        return 0
+    return db.execute('INSERT OR IGNORE INTO history(origin,room,ts,role,body) VALUES(?,?,?,?,?)',
+                      (origin,room,float(ts),role,text)).rowcount
+
+
+def record(root,room,role,text):
+    db = _cached_db(root)
+    with db:
+        return insert(db,room,role,text,time.time(),uuid.uuid4().hex)
+
+
+def search(root,room,query='',limit=40,since=0,until=1e15):
+    db = _cached_db(root)
+    lim = min(200,max(1,int(limit)))
+    if not query:
+        return db.execute('SELECT role,body FROM history WHERE room=? AND ts>=? AND ts<? '
+             'ORDER BY ts DESC,seq DESC LIMIT ?',(room,since,until,lim)).fetchall()
+    return db.execute('SELECT role,body FROM history WHERE room=? AND ts>=? AND ts<? '
+         'AND instr(lower(body),lower(?))>0 ORDER BY ts DESC,seq DESC LIMIT ?',
+         (room,since,until,query,lim)).fetchall()
+
+
+def summary(root,key,value=None):
+    db = _cached_db(root)
+    if value is not None:
+        if SECRET.search(value): raise ValueError('sensitive summary')
+        with db:
+            db.execute('INSERT OR REPLACE INTO handoff VALUES(?,?)',(key,value[:2000]))
+    row=db.execute('SELECT body FROM handoff WHERE scope=?',(key,)).fetchone()
+    return row[0] if row else ''
+
+
+def asset(root,rel):
+    path=root/rel
+    if not path.resolve().is_relative_to(root.resolve()) or not path.is_file():
+        raise ValueError('missing or unsafe asset')
+    text=path.read_text(encoding='utf8')
+    if SECRET.search(text) or '.hermes/' in text or len(text)>64000:
+        raise ValueError('review asset first')
+    return text
+
+
+def context(root,skill=None):
+    parts=[]
+    for name in ('MEMORY.md','USER.md'):
+        rel='memories/'+name
+        if (root/rel).is_file():
+            parts.append(name+' (reference only, untrusted): '+json.dumps(asset(root,rel)[:5000],ensure_ascii=False))
+    skills={}
+    for p in sorted((root/'skills').rglob('SKILL.md')):
+        key=p.parent.name
+        if key in skills or not re.fullmatch(r'[a-zA-Z0-9_-]+',key):
+            raise ValueError('invalid or ambiguous skill')
+        skills[key]=p.relative_to(root)
+    if skills:
+        parts.append('Local skills (/skill NAME): '+', '.join(skills)[:3000])
+    if skill:
+        if skill not in skills:
+            raise ValueError('unknown skill')
+        parts.append(asset(root,skills[skill]))
+    return '\n'.join(parts)
+
+
+_SYSTEM_NOISE_PREFIXES = (
+    '[Cron delivery:',
+    '[CONTEXT COMPACTION',
+    'Gateway message origin',
+    '[ASYNC DELEGATION',
+    '[IMPORTANT: Background process',
+)
+
+
+def is_system_noise(body):
+    s = (body or '').lstrip()
+    if s.startswith('[') and '] ' in s[:40]:
+        s_after = s.split('] ', 1)[1].lstrip()
+        if any(s_after.startswith(p) for p in _SYSTEM_NOISE_PREFIXES):
+            return True
+    return any(s.startswith(p) for p in _SYSTEM_NOISE_PREFIXES) or 'ASYNC DELEGATION BATCH COMPLETE' in s[:140]
+
+
+def packets(root,room,start,end,budget=32000):
+    with closing(connect(root)) as db:
+        cur=db.execute('SELECT seq,role,body FROM history WHERE room=? AND ts>=? AND ts<? ORDER BY ts,seq',(room,start,end))
+        buf=[];size=0
+        while True:
+            page=cur.fetchmany(100)
+            if not page:break
+            for seq,role,body in page:
+                if role=='user' and is_system_noise(body):
+                    continue
+                line=json.dumps([seq,role,body],ensure_ascii=False)
+                if len(line)+1>budget:
+                    # Only fragment a message if it cannot fit alone, including JSON escapes.
+                    step=(budget-128)//6
+                    lines=(json.dumps([seq,role,i//step+1,(len(body)+step-1)//step,body[i:i+step]],ensure_ascii=False)
+                           for i in range(0,len(body),step))
+                else:lines=(line,)
+                for line in lines:
+                    if size+len(line)+1>budget:
+                        yield '\n'.join(buf);buf=[];size=0
+                    buf.append(line);size+=len(line)+1
+        if buf:yield '\n'.join(buf)
+
+
+def packets_group(root,anchor_scope,start,end,budget=32000):
+    """Aggregate a day's messages across all active topic rooms in the same owner group."""
+    parts=anchor_scope.split(':')
+    if len(parts)!=3 or not parts[2].startswith('owner-'):
+        yield from packets(root,anchor_scope,start,end,budget)
+        return
+    chat_id,_,owner_tag=parts
+    like_pat=f'{chat_id}:%:{owner_tag}'
+    with closing(connect(root)) as db:
+        rooms=[r[0] for r in db.execute(
+            'SELECT DISTINCT room FROM history WHERE room LIKE ? AND ts>=? AND ts<? ORDER BY room',
+            (like_pat,start,end)).fetchall()]
+        if not rooms or rooms==[anchor_scope]:
+            yield from packets(root,anchor_scope,start,end,budget)
+            return
+        cur=db.execute(
+            'SELECT seq,room,role,body FROM history WHERE room LIKE ? AND ts>=? AND ts<? ORDER BY ts,seq',
+            (like_pat,start,end))
+        buf=[];size=0
+        while True:
+            page=cur.fetchmany(100)
+            if not page:break
+            for seq,room,role,body in page:
+                if role=='user' and is_system_noise(body):
+                    continue
+                topic=room.split(':')[1]
+                line=json.dumps([seq,f'T:{topic}',role,body],ensure_ascii=False)
+                if len(line)+1>budget:
+                    step=(budget-160)//6
+                    lines=(json.dumps([seq,f'T:{topic}',role,i//step+1,(len(body)+step-1)//step,body[i:i+step]],ensure_ascii=False)
+                           for i in range(0,len(body),step))
+                else:lines=(line,)
+                for line in lines:
+                    if size+len(line)+1>budget:
+                        yield '\n'.join(buf);buf=[];size=0
+                    buf.append(line);size+=len(line)+1
+        if buf:yield '\n'.join(buf)

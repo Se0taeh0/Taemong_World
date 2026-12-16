@@ -1,0 +1,146 @@
+"""Durable final text, with a checkpoint per Telegram message."""
+import json
+import re
+import time
+
+def init(db):
+    db.execute("""create table if not exists reply_queue(
+        uid integer primary key, scope text, chat integer, topic integer, reply integer,
+        parts text, state text, attempts integer, due real, created real)""")
+
+def prepare(r, chat, topic, reply, text):
+    uid = getattr(r.meter, 'update', None)
+    body = re.sub(r'(?m)^\s*MEDIA:\S+\s*$', '', text.replace('[[audio_as_voice]]','')).strip()
+    if uid is None or not body or r.SECRET.search(body):
+        return None
+    key = r.scope(f'{chat}:{topic or 0}')
+    with r._db_lock, r.DB:
+        r.DB.execute("insert into reply_queue values(?,?,?,?,?,?,'ready',0,0,?)",
+                     (uid,key,chat,topic,reply,json.dumps(list(r.chunks(body))),time.time()))
+    return uid
+
+def discard(r, uid, recovered=False):
+    with r._db_lock, r.DB:
+        r.DB.execute('delete from reply_queue where uid=?',(uid,))
+        if recovered:
+            r.DB.execute("update inbound set state='done',finished=?,payload=null where id=? and state='unknown'",
+                         (time.time(),uid))
+            task = r.DB.execute("select room,n from tasks where uid=? and state='unknown'",(uid,)).fetchone()
+            if task:
+                r.control.event(task,'success')
+
+def transmit(r, tg, uid, edit=None, recovered=False):
+    with r._db_lock, r.DB:
+        if not r.DB.execute("""update reply_queue set state='sending'
+                             where uid=? and state in ('ready','retry')""",(uid,)).rowcount:
+            raise RuntimeError('delivery already claimed')
+        chat, topic, reply, raw, attempts = r.DB.execute(
+            'select chat,topic,reply,parts,attempts from reply_queue where uid=?',(uid,)).fetchone()
+    try:
+        parts = json.loads(raw)
+        if not isinstance(parts,list) or not parts or not all(isinstance(part,str) and part for part in parts):
+            raise ValueError('invalid queued message')
+        edited = edit and edit()
+    except Exception:
+        # An edit may already have reached Telegram. Never replay it blindly.
+        with r._db_lock, r.DB:
+            r.DB.execute("update reply_queue set state='unknown' where uid=?", (uid,))
+        raise
+    if edited:
+        discard(r,uid,recovered)
+        return
+    while parts:
+        job = r.control.current()
+        if job and job.stop.is_set():
+            discard(r,uid)
+            raise r.control.Uncertain()
+        try:
+            result = r._send_chunk(tg,chat,topic,reply,parts[0])
+        except Exception:
+            with r._db_lock, r.DB:
+                r.DB.execute("update reply_queue set state='unknown' where uid=?",(uid,))
+            raise
+        if not isinstance(result,dict):
+            result = {}
+        if result.get('ok') is not True:
+            # Retry only explicit rejections.
+            if result.get('ok') is False:
+                parameters = result.get('parameters')
+                try:
+                    wait = int(parameters.get('retry_after',0)) if isinstance(parameters,dict) else 0
+                except (TypeError, ValueError, OverflowError):
+                    wait = 0
+                delay = max(5 * 2**attempts, min(wait,86400))
+                with r._db_lock, r.DB:
+                    r.DB.execute("""update reply_queue set state=?,attempts=attempts+1,due=?
+                                 where uid=?""",('retry' if attempts<3 else 'failed',time.time()+delay,uid))
+            else:
+                with r._db_lock, r.DB:
+                    r.DB.execute("update reply_queue set state='unknown' where uid=?",(uid,))
+            raise RuntimeError('text delivery failed')
+        parts.pop(0)
+        reply = None
+        attempts = 0
+        if not parts:
+            discard(r,uid,recovered)
+        else:
+            with r._db_lock, r.DB:
+                r.DB.execute("update reply_queue set parts=?,reply=null,attempts=0 where uid=?",(json.dumps(parts),uid))
+
+def recover(r):
+    # Only called under the exclusive startup lock.
+    r.DB.execute("update reply_queue set state='retry' where state='ready'")
+    r.DB.execute("update reply_queue set state='unknown' where state='sending'")
+
+def _defer(r, uid, seconds):
+    # Give later rooms a turn even if the first batch stays blocked.
+    with r._db_lock, r.DB:
+        r.DB.execute("update reply_queue set due=? where uid=? and state='retry' and due<=?",
+                     (time.time()+seconds, uid, time.time()))
+
+def retry(r,tg):
+    now = time.time()
+    with r._db_lock:
+        if not r.DB.execute('select 1 from reply_queue limit 1').fetchone():
+            return
+    with r._db_lock, r.DB:
+        r.DB.execute("delete from reply_queue where created<? and state!='sending'",(now-86400,))
+        rows = r.DB.execute("""select uid,scope,chat,topic from reply_queue
+                              where state='retry' and due<=? order by due limit 8""",(now,)).fetchall()
+    for uid,key,chat,topic in rows:
+        if r._draining.is_set():
+            break
+        try:
+            room = f'{chat}:{topic or 0}'
+            if str(chat) not in r.ALLOWED_CHATS | {r.OWNER} or r.scope(room)!=key:
+                _defer(r,uid,60)
+                continue
+            rlock = r.room_lock(room)
+            if not rlock.acquire(blocking=False):
+                _defer(r,uid,5)
+                continue
+            with r._inflight_cond:
+                r._inflight += 1
+            try:
+                transmit(r,tg,uid,recovered=True)
+            finally:
+                rlock.release()
+                with r._inflight_cond:
+                    r._inflight = max(0, r._inflight - 1)
+                    if r._inflight == 0:
+                        r._inflight_cond.notify_all()
+        except Exception as exc:
+            r.log.warning('reply retry failed %s',type(exc).__name__)
+
+def worker(r,tg):
+    while not r._draining.is_set():
+        try:
+            retry(r,tg)
+            if not r._draining.is_set():
+                if r.kv_get('restart_notify'):
+                    r._notify_restart(tg)
+                if r.kv_get('interrupted_notify'):
+                    r._notify_interrupted(tg)
+        except Exception as exc:
+            r.log.warning('reply queue %s',type(exc).__name__)
+        r._draining.wait(10)

@@ -1,0 +1,58 @@
+{
+  "owner_id": 123456789,
+  "bot_username": "your_bot_username",
+  "allowed_chats": [
+    -1001234567890
+  ],
+  "guest_chat": 0,
+  "wake_words": [
+    "relay"
+  ],
+  "max_parallel": 2,
+  "run_timeout_s": 1800,
+  "effort": "low",
+  "default": {
+    "engine": "claude",
+    "model": "sonnet"
+  },
+  "scheduled_claude": "sonnet",
+  "allow_scheduled_scripts": false,
+  "allow_external": false,
+  "codex_sandbox": "workspace-write",
+  "agy_skip_permissions": false,
+  "agy_warm_pool": false,
+  "stream_reply": true,
+  "card_delay_s": 1.5,
+  "retention_days": 30,
+  "auto_compact": true,
+  "compact_after_turns": 18,
+  "max_task_tokens": 1500000,
+  "history_chars": 3200,
+  "input_chars": 12000,
+  "rooms": {},
+  "job_rooms": {},
+  "share_rooms": [],
+  "peer_rooms": {},
+  "limits": {},
+  "quota_providers": [],
+  "quota_auto_sync": false,
+  "browser_sites": {},
+  "choices": [
+    {
+      "engine": "claude",
+      "model": "sonnet"
+    },
+    {
+      "engine": "claude",
+      "model": "opus"
+    },
+    {
+      "engine": "codex",
+      "model": "gpt-5"
+    },
+    {
+      "engine": "agy",
+      "model": "gemini-4-neon-low"
+    }
+  ]
+}

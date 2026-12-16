@@ -1,0 +1,52 @@
+{
+  "jobs": [
+    {
+      "id": "a2449637efe2",
+      "name": "daily",
+      "schedule": {
+        "expr": "59 23 * * *"
+      },
+      "local": false,
+      "script": null,
+      "no_agent": false,
+      "model": "sonnet",
+      "prompt": "오늘 대화를 결정, 미완료, 내일 할 일 중심으로 간결히 정리하라."
+    },
+    {
+      "id": "96f719ca7474",
+      "name": "weekly",
+      "schedule": {
+        "expr": "0 4 * * 0"
+      },
+      "local": false,
+      "script": null,
+      "no_agent": false,
+      "model": "sonnet",
+      "prompt": "작업 카드 문구 JSON을 갱신하라. [스크립트 자료]의 phrases 각 카테고리마다 기존 문구와 겹치지 않는 새 한국어 문구를 40% 이상(8~45자, 줄바꿈 없이 끝은 반드시 '…') 생성해 {\"카테고리\": [\"새 문구…\", ...]} 순수 JSON 객체만 출력하라."
+    },
+    {
+      "id": "41dff5b62ad9",
+      "name": "collect",
+      "schedule": {
+        "expr": "0 5 * * *"
+      },
+      "local": true,
+      "script": "contest_collect.py",
+      "no_agent": false,
+      "model": "sonnet",
+      "prompt": "수집 결과를 중복 없이 핵심만 정리하라."
+    },
+    {
+      "id": "8a9b6741a2a2",
+      "name": "report",
+      "schedule": {
+        "expr": "0 8 * * *"
+      },
+      "local": false,
+      "script": "contest_report_9am.py",
+      "no_agent": true,
+      "model": "sonnet",
+      "prompt": ""
+    }
+  ]
+}

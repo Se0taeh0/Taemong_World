@@ -1,0 +1,16 @@
+{
+  "jobs": [
+    {
+      "id": "daily-summary-01",
+      "name": "daily",
+      "schedule": {
+        "expr": "59 23 * * *"
+      },
+      "local": false,
+      "script": null,
+      "no_agent": false,
+      "model": "sonnet",
+      "prompt": "Summarize today's conversations concisely: decisions, unfinished items, and tomorrow's next actions."
+    }
+  ]
+}

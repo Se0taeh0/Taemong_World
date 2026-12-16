@@ -1,0 +1,161 @@
+# Telegram Agent Relay
+
+English | [한국어](README.ko.md)
+
+A self-hosted, standalone **multi-AI Telegram agent relay** that turns Telegram DMs and forum topics into isolated, persistent workspaces powered by **Claude Code**, **OpenAI Codex**, and **Antigravity (Gemini)** CLIs.
+
+Core runtime runs on the **Python 3.10+ standard library only** (zero required third-party dependencies), with optional local voice STT (`faster-whisper`), TTS (`edge-tts`), and headless browser automation (`playwright`).
+
+---
+
+## Key Features
+
+- **Multi-Engine Orchestration & Failover**: Switch per-room between `claude`, `codex`, and `agy` via `/model`. Automatically fails over across configured lanes/accounts on rate limits, with latency and quota awareness.
+- **Topic-Isolated Sessions & Workspaces**: Every Telegram forum topic gets its own persistent conversation history, memory, skills, model selection, and isolated file workspace (`edits.py`).
+- **Cross-Room Memory & Search**: SQLite (WAL) history + FTS5 cross-room handoff ledger (`handoff_store.py`) + Korean-aware TF-IDF recall (`memory_rank.py`) + automatic turn compaction.
+- **Permission & Guest Isolation**:
+  - Owner private rooms vs. shared/guest rooms (`guest_chat`) strictly separated.
+  - Unified tool/sandbox policy across all 3 engines (`_native_access`) + positive-grammar command guard (`guard.py`).
+  - Guest rooms run in read-only sandbox with isolated environments so owner files, memory, and credentials never leak.
+- **Real-Time UX & Durable Delivery**:
+  - Live progress cards and async draft streaming (`work_card.py`) with per-chat Telegram 429 flood backoff.
+  - Checkpoint-based durable reply queue (`delivery.py`) and edit/cancel handling (`control.py`).
+- **Safe Self-Restart & Cron Automation**:
+  - Graceful drain + lock-protected restart worker (`ops/self_restart.sh`, `scripts/restart_guard.py`) so in-flight jobs finish before restart.
+  - Built-in cron scheduler (`jobs.json`) and non-AI quota sync (`quota_sync.py`).
+- **Offline Seccomp-Isolated Tests**: `offline.sh` runs the full test suite inside temporary copies with network sockets blocked via `libseccomp`.
+
+---
+
+## Architecture
+
+```text
+Telegram Updates (messages / edits / files / voice)
+   │
+   ▼  intake.py (durable SQLite queue) + optional faster-whisper STT
+Room & Permission Router
+   │  control.py (owner topic / shared room / guest room, cancel & parallel dispatch)
+   ▼
+Context & Memory Assembly
+   │  store.py (WAL history, summaries, ctx dedup) + handoff_store.py (FTS5) + memory_rank.py
+   ▼
+Multi-AI Execution & Security Guard
+   │  relay.py (Claude / Codex / AGY, warm pool, auto-compact, failover) + guard.py
+   ▼
+Streaming & Durable Delivery
+   │  work_card.py (progress card + DraftStreamer) + delivery.py (checkpointed queue)
+   ▼
+Background Operations
+      quota_sync.py (/usage) · jobs.json (cron) · ops/self_restart.sh (graceful restart)
+```
+
+---
+
+## Prerequisites
+
+1. **Linux** with **Python 3.10+** (tested on Ubuntu / ARM64 & x86_64; `systemd --user` optional for background daemon).
+2. A **Telegram Bot Token** from [@BotFather](https://t.me/BotFather).
+3. Your numeric **Telegram User ID** (e.g., via `@userinfobot`).
+4. At least **one** supported AI CLI installed and logged in on the host:
+   - `claude` (Claude Code CLI)
+   - `codex` (OpenAI Codex CLI)
+   - `agy` (Antigravity CLI)
+
+---
+
+## Quick Start (3 Minutes)
+
+```bash
+git clone https://github.com/Se0taeh0/telegram-agent-relay.git
+cd telegram-agent-relay
+chmod +x setup.sh
+./setup.sh
+```
+
+`setup.sh` walks you through:
+1. Creating `.venv` (and optionally installing voice/browser extras from `requirements-optional.txt`).
+2. Writing `data/relay.env` (`chmod 600`) with your Telegram bot token.
+3. Generating `data/routes.json` (`chmod 600`) from `config.example.json` with your `owner_id`, bot username, and default AI engine.
+4. Running `relay.py --check` to verify binaries and auth.
+5. Optionally installing and starting `telegram-agent-relay.service` via `systemd --user`.
+
+### Manual Run (without systemd)
+
+```bash
+set -a && source data/relay.env && set +a
+.venv/bin/python3 -I -B relay.py
+```
+
+---
+
+## Configuration (`data/routes.json`)
+
+Start from [`config.example.json`](config.example.json). Key fields:
+
+| Field | Description |
+|---|---|
+| `owner_id` | Your numeric Telegram user ID (full control in private rooms) |
+| `bot_username` | Bot username without `@` |
+| `allowed_chats` | Array of allowed Telegram group/supergroup chat IDs |
+| `guest_chat` | Optional shared/guest group chat ID (strictly read-only & isolated; set `0` to disable) |
+| `wake_words` | Trigger keywords in guest/group rooms (e.g., `["relay"]`) |
+| `default` | Default engine & model (`{"engine": "claude", "model": "sonnet"}`) |
+| `choices` | Engines/models selectable via `/model` |
+| `rooms` | Optional per-topic model overrides and display names |
+| `share_rooms` | Rooms allowed to share cross-room handoff summaries (`["<chat_id>:<topic_id>"]`) |
+| `reply_style` | Optional custom reply tone/formatting instruction for private rooms |
+| `auto_compact` / `compact_after_turns` | Automatically summarize & reset sessions after N turns |
+| `allow_external` | Enable optional Gmail / Notion / Browser / SSH adapters |
+| `allow_scheduled_scripts` | Explicit opt-in before cron jobs can run local scripts |
+
+---
+
+## Telegram Commands
+
+| Command | Purpose |
+|---|---|
+| `/model` | Switch AI engine/model for the current room |
+| `/new` / `/reset` | Start a fresh session in the current room |
+| `/compact` | Summarize current context and compress session history |
+| `/usage` | Show token usage and synced provider quotas |
+| `/memory` | Inspect or recall stored room memories |
+| `/teach` / `/erase` | Save or remove reusable room skills/memories |
+| `/common` | Inspect or toggle cross-room shared context |
+| `/search` | Search room history / shared handoffs |
+| `/gmail` / `/notion` / `/vault` | Optional external search adapters (owner-only, requires `allow_external: true`) |
+| `/open` / `/click` | Optional isolated browser broker commands |
+| `/restart` | Trigger a graceful, drain-protected restart |
+
+---
+
+## Running Tests
+
+The test suite runs offline in isolated temporary copies with network syscalls blocked via `libseccomp`:
+
+```bash
+./offline.sh
+```
+
+> Note: `offline.sh` requires `libseccomp.so.2` (standard on Ubuntu/Debian).
+
+---
+
+## Repository Layout
+
+| Path | Role |
+|---|---|
+| `relay.py` | Main runtime: polling, routing, multi-AI execution, caching, compaction |
+| `intake.py` / `control.py` | Durable inbound queue, room concurrency, task cancellation & modes |
+| `store.py` / `handoff_store.py` / `memory_rank.py` | SQLite history, FTS5 cross-room handoffs, TF-IDF memory ranking |
+| `work_card.py` / `delivery.py` | Progress cards, async draft streaming, checkpointed reply queue |
+| `guard.py` / `edits.py` / `broker.py` | Positive-grammar command guard, per-room workspaces, isolated browser broker |
+| `adapters.py` / `quota_sync.py` / `lane_rank.py` | External adapters, non-AI quota sync, failover lane ranking |
+| `recovery.py` / `scripts/restart_guard.py` | Post-restart recovery notifications & drain-safe restart worker |
+| `ops/` | Systemd unit template and self-restart / operational scripts |
+| `setup.sh` / `offline.sh` | Interactive installer and seccomp-isolated test runner |
+
+---
+
+## License
+
+[MIT](LICENSE)

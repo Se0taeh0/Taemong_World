@@ -1,0 +1,57 @@
+"""Run each suite in a clean source copy; no network sockets, even in children."""
+import ctypes as c
+import errno
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import tempfile
+
+
+def restrict():
+    lib = c.CDLL('libseccomp.so.2')
+    lib.seccomp_init.restype = c.c_void_p
+    ctx = c.c_void_p(lib.seccomp_init(0x7fff0000))  # ALLOW
+    if not ctx:
+        raise RuntimeError('seccomp init')
+    # Local socketpair is used by broker tests. No new socket or connect.
+    for name in (b'socket', b'connect', b'io_uring_setup'):
+        nr = lib.seccomp_syscall_resolve_name(name)
+        if nr < 0 or lib.seccomp_rule_add(ctx, 0x50000 | errno.EPERM, nr, 0):
+            raise RuntimeError(name)
+    if lib.seccomp_load(ctx):
+        raise RuntimeError('seccomp load')
+    lib.seccomp_release(ctx)
+    try:
+        socket.socket()
+    except PermissionError:
+        return
+    raise RuntimeError('socket allowed')
+
+
+def main():
+    restrict()
+    base = Path(__file__).resolve().parent
+    failed = []
+    for test in sorted(base.glob('test_*.py')):
+        print(test.name, flush=True)
+        with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as folder:
+            root = Path(folder)
+            (root/'scripts').mkdir()
+            (root/'ops').mkdir()
+            for pattern in ('*.py', 'scripts/*.py', 'ops/switch_to_relay.sh', 'ops/restore_hermes.sh', 'jobs.fixture.json', 'routes.example.json'):
+                for src in base.glob(pattern):
+                    if src.resolve() != src:
+                        raise PermissionError(src)
+                    shutil.copyfile(src, root/src.relative_to(base))
+            env = dict(HOME=folder, TMPDIR=folder, PATH='/usr/bin:/bin')
+            if subprocess.run(['/usr/bin/python3', '-I', '-B', test.name], cwd=root,
+                              env=env, timeout=120).returncode:
+                failed.append(test.name)
+    if failed:
+        raise SystemExit('failed: ' + ', '.join(failed))
+
+
+if __name__ == '__main__':
+    main()
