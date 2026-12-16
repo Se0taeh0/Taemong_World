@@ -308,7 +308,7 @@ class DashboardData:
                     'shared': base_room in share_set,
                     'engine': cfg_entry.get('engine') or default_route.get('engine') or '',
                     'model': cfg_entry.get('model') or default_route.get('model') or '',
-                    'mode': 'research',
+                    'mode': str(routes.get('default_mode') or 'research'),
                     'session_id': None,
                     'session_updated': None,
                     'last_task': None,

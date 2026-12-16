@@ -177,7 +177,9 @@ def resume_read_only(r):
         if row:
             scope,n,mode = row
             current = db.execute('select v from kv where k=?',('mode:'+scope,)).fetchone()
-            cur_mode = current[0] if current else 'research'
+            ctrl = getattr(r, 'control', None)
+            def_m = ctrl.default_mode() if (ctrl is not None and callable(getattr(ctrl, 'default_mode', None))) else 'research'
+            cur_mode = current[0] if current else (def_m if isinstance(def_m, str) else 'research')
             val_str = '' if raw_val is None else str(raw_val).strip()
             allow = False
             if cur_mode == mode and mode in ('chat','design','research'):

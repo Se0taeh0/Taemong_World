@@ -317,7 +317,11 @@ def child(j,cmd,*,input,capture_output,text,timeout,on_chunk=None,**kw):
 
 def explicit_mode(room):return r.kv_get('mode:'+r.scope(room))
 
-def mode(room):return explicit_mode(room) or 'research'
+def default_mode():
+    d = str((getattr(r, 'CONF', None) or {}).get('default_mode') or 'research').strip()
+    return d if d in TOOLS else 'research'
+
+def mode(room):return explicit_mode(room) or default_mode()
 
 def execute(tg,msg,room,j):
     op,arg=parse(msg);chat,tid=map(int,room.split(':'))
