@@ -129,7 +129,6 @@ DASHBOARD_TOKEN=my-secret python3 dashboard.py --port 8787 --allow-control
 | `reply_style` | 개인방 답변 말투·형식 커스텀 지침 (선택) |
 | `auto_compact` / `compact_after_turns` | 일정 턴 수마다 자동 요약 및 세션 압축 |
 | `allow_external` | Gmail · Notion · 브라우저 · SSH 어댑터 활성화 여부 |
-| `allow_scheduled_scripts` | 크론 작업의 로컬 스크립트 실행 명시적 허용 여부 |
 
 ---
 
@@ -173,7 +172,7 @@ DASHBOARD_TOKEN=my-secret python3 dashboard.py --port 8787 --allow-control
 | `setup_wizard/` | 설치 마법사 (터미널, 데스크톱, 윈도우) |
 | `tests/` | 테스트와 테스트 자료, `offline.sh`로 실행 |
 | `examples/` | 설정 예시 파일 |
-| `ops/`, `scripts/` | 서비스 설정, 재시작 도구, 예약 스크립트 |
+| `ops/`, `scripts/` | 서비스 설정, 재시작 도구 |
 
 ## 폴더 구조
 

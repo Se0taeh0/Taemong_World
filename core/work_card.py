@@ -1,13 +1,9 @@
 """Telegram progress from structured events. Never render arguments or model text."""
 import inspect
-import json
-import os
 import random
 import re
-import stat
 import threading
 import time
-from pathlib import Path
 
 _MEDIA_LINE_RE = re.compile(r'(?m)^\s*MEDIA:\S+\s*$')
 
@@ -36,7 +32,7 @@ _LABELS = {
 }
 
 _MAX_ROWS = 25
-# Hermes phrase keys map only to fixed display labels. Never interpolate a tool
+# Phrase keys map only to fixed display labels. Never interpolate a tool
 # name, command, path, ID or model response into a progress hint.
 _HINTS = {
     'ssh': (('원격 연결', '원격 PC', '원격 파일 전송'), ('원격 작업을 진행하는 중…', '원격 응답을 기다리는 중…')),
@@ -64,38 +60,6 @@ _HINTS = {
 _HINT_KEYS = {title: key for key, (titles, _) in _HINTS.items() for title in titles}
 
 
-def _phrase_overrides(path):
-    """Take one bounded snapshot per card. A weekly refresh affects the next card."""
-    if path is None:
-        return {}
-    try:
-        path = Path(path)
-        if path.name != 'phrases.json' or path.resolve() != path:
-            return {}
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as src:
-            meta = os.fstat(src.fileno())
-            if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o022:
-                return {}
-            data = src.read(131073)
-        if len(data) > 131072:
-            return {}
-        obj = json.loads(data)
-    except (OSError, RuntimeError, ValueError):
-        return {}
-    groups = obj.get('phrases') if isinstance(obj, dict) else None
-    if not isinstance(groups, dict):
-        return {}
-    accepted = {}
-    for key, choices in groups.items():
-        if key not in _HINTS or not isinstance(choices, list):
-            continue
-        safe = tuple(dict.fromkeys(s.strip() for s in choices if isinstance(s, str)
-                                  and re.fullmatch(r'[가-힣][가-힣 ,!?]{6,43}…', s.strip())))
-        if len(safe) >= 7:
-            accepted[key] = safe
-    return accepted
-
-
 def label(name, command=''):
     name = str(name).lower().rsplit('__', 1)[-1]
     if name in ('bash', 'command_execution', 'run_command', 'exec_command', 'terminal'):
@@ -120,13 +84,12 @@ def elapsed(seconds):
 
 
 class WorkCard:
-    def __init__(self, update, tick_s=3.5, is_flooded=None, phrase_file=None):
+    def __init__(self, update, tick_s=3.5, is_flooded=None):
         self.start = time.monotonic()
         self.update = update
         self.tick_s = max(0.5, float(tick_s))
         self.is_flooded = is_flooded
         self.rows = {}
-        self._phrases = _phrase_overrides(phrase_file)
         self._seed = random.getrandbits(32)
         self.lock = threading.Lock()
         self.stop = threading.Event()
@@ -236,7 +199,7 @@ class WorkCard:
             if not status and not result and index == 1:
                 key = _HINT_KEYS.get(title.removesuffix(' (터미널)'))
                 if key:
-                    choices = self._phrases.get(key, _HINTS[key][1])
+                    choices = _HINTS[key][1]
                     result = random.Random(self._seed + len(rows)).choice(choices)
             result = result or ('결과 미확인' if status else '진행 중')
             duration = '' if start is None else f' · {(end or now)-start:.1f}초'

@@ -425,20 +425,6 @@ class Improvements(unittest.TestCase):
         self.assertEqual(len(sent), 2)
         self.assertIn('≤1%', sent[1])
 
-    def test_contest_collector_filters(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('contest_collect', r.BASE / 'scripts' / 'contest_collect.py')
-        cc = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cc)
-        self.assertEqual(cc.drop_reason({'src': 'linkareer.com', 'title': '일본 도쿄 AI 해커톤', 'host': ''}), '해외')
-        self.assertIsNone(cc.drop_reason({'src': 'linkareer.com', 'title': '서울 글로벌 AI 해커톤', 'host': ''}))
-        self.assertEqual(cc.drop_reason({'src': 'linkareer.com', 'title': '고려대학교 학생 전용 해커톤', 'host': ''}), '타학교전용')
-        self.assertEqual(cc.drop_reason({'src': 'linkareer.com', 'title': '교내 AI 경진대회', 'host': '연세대학교'}), '타학교전용')
-        self.assertIsNone(cc.drop_reason({'src': 'linkareer.com', 'title': '교내 AI 경진대회', 'host': '예시대학교'}))
-        self.assertEqual(cc.drop_reason({'src': 'linkareer.com', 'title': '숏폼 영상 공모전', 'host': ''}), '비AI디자인')
-        self.assertIsNone(cc.drop_reason({'src': 'linkareer.com', 'title': '생성형 AI 숏폼 영상 공모전', 'host': ''}))
-        self.assertEqual(cc.drop_reason({'src': 'linkareer.com', 'title': 'AI 개발자 세미나', 'host': ''}), '행사·교육')
-
     def test_two_step_model_picker_providers_back_and_catalogs(self):
         import model_catalog as mc
         mc.reset_caches()

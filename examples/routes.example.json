@@ -10,12 +10,8 @@
     "model": "sonnet"
   },
   "scheduled_claude": "sonnet",
-  "allow_scheduled_scripts": false,
   "job_rooms": {
-    "weekly": "-2:5",
-    "daily": "-2:5",
-    "collect": "-2:5",
-    "report": "-2:5"
+    "daily": "-2:5"
   },
   "share_rooms": [],
   "excluded_share_topics": [

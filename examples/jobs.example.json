@@ -1,7 +1,7 @@
 {
   "jobs": [
     {
-      "id": "daily-summary-01",
+      "id": "a2449637efe2",
       "name": "daily",
       "schedule": {
         "expr": "59 23 * * *"

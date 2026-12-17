@@ -16,7 +16,6 @@
     "model": "sonnet"
   },
   "scheduled_claude": "sonnet",
-  "allow_scheduled_scripts": false,
   "allow_external": false,
   "codex_sandbox": "workspace-write",
   "agy_skip_permissions": false,

@@ -153,7 +153,7 @@ class Review(unittest.TestCase):
 
     def test_wrong_script(self):
         path=root/'invalid.json'
-        data=json.loads(r.JOBS.read_text());data['jobs'][0]['script']='contest_collect.py'
+        data=json.loads(r.JOBS.read_text());data['jobs'][0]['script']='unlisted.py'
         path.write_text(json.dumps(data))
         with patch.object(r,'JOBS',path),self.assertRaises(ValueError):r.active_jobs()
 
@@ -215,26 +215,15 @@ class Review(unittest.TestCase):
         model.assert_not_called();codex.assert_not_called()
         self.assertEqual(r.DB.execute('select state from runs').fetchone(),('failed',))
 
-    def test_scripts_blocked(self):
-        with patch.dict(r.CONF,allow_scheduled_scripts=False),patch.object(subprocess,'run') as run:
-            for hour in (4,5,8):
-                job,=r.due_jobs(datetime.datetime(2026,1,4,hour,tzinfo=r.KST))
-                r.execute_job(self.t,job)
-        run.assert_not_called()
-        self.assertEqual(r.DB.execute('select state from runs').fetchall(),[('failed',)]*3)
-
     def test_registered_jobs(self):
-        cron=root/'cron'/'-2_5_1';cron.mkdir(parents=True,exist_ok=True)
-        (cron/'phrases.json').write_text('{}')
-        with patch.dict(r.CONF,allow_scheduled_scripts=True),patch.object(r,'tool',return_value='/usr/bin/true'),patch.object(subprocess,'run',return_value=subprocess.CompletedProcess([],0,'script output')) as script,patch.object(r,'run_claude',side_effect=['{"x":["a"]}','crawl','daily']) as model:
-            for hour,minute in [(4,0),(5,0),(8,0),(23,59)]:
-                now=datetime.datetime(2026,1,4,hour,minute,tzinfo=r.KST)
-                job,=r.due_jobs(now)
-                r.execute_job(self.t,job);r.execute_job(self.t,job)
-                self.assertFalse(list(r.due_jobs(now)))
-        self.assertEqual(r.DB.execute('select state from runs').fetchall(),[('done',)]*4)
-        self.assertEqual(model.call_count,3);self.assertEqual(script.call_count,3)
-        self.assertEqual([x['text'] for _,x in self.t.events],['script output','script output','daily'])
+        now=datetime.datetime(2026,1,4,23,59,tzinfo=r.KST)
+        with patch.object(r,'run_claude',return_value='daily') as model:
+            job,=r.due_jobs(now)
+            r.execute_job(self.t,job);r.execute_job(self.t,job)
+            self.assertFalse(list(r.due_jobs(now)))
+        self.assertEqual(r.DB.execute('select state from runs').fetchall(),[('done',)])
+        model.assert_called_once()
+        self.assertEqual([x['text'] for _,x in self.t.events],['daily'])
 
     def test_bad_identity(self):
         self.t.call=Mock(return_value={'ok':False})
@@ -488,17 +477,11 @@ class Review(unittest.TestCase):
         self.assertTrue((root/'development'/r.scope('-2:418')/'ok.py').exists())
         self.assertEqual(r.DB.execute('select state from tasks where room=? order by n desc limit 1',(r.scope('-2:418'),)).fetchone(),('unknown',))
 
-    def test_confirm_failure_gate_cleanup_and_weekly_fence(self):
+    def test_confirm_failure_gate_cleanup(self):
         r.handle(self.t,msg('/mode 개발',419))
         self.t.call=Mock(return_value={'ok':False})
         r.handle(self.t,msg('/write a.py x=1',419))
         self.assertIsNone(r.control.current())
-        cron=root/'cron'/'-2_5_1';cron.mkdir(parents=True,exist_ok=True)
-        (cron/'phrases.json').write_text(json.dumps({'phrases':{'read':['old']*5}}))
-        with patch.dict(r.CONF,allow_scheduled_scripts=True),patch.object(r,'run_claude',return_value='```json\n{"read":["새 문구 하나…","새 문구 둘…"]}\n```'):
-            now=datetime.datetime(2026,1,4,4,0,tzinfo=r.KST)
-            job,=r.due_jobs(now);r.execute_job(Telegram(),job)
-        self.assertEqual(r.DB.execute('select state from runs where job=?',(r.WEEKLY,)).fetchone(),('done',))
 
     def test_guest_secret_output_blocked(self):
         t=Telegram()
@@ -1311,28 +1294,6 @@ class Review(unittest.TestCase):
         self.assertNotIn('--sandbox',seen_cmds[0])
         self.assertNotIn('--dangerously-skip-permissions',seen_cmds[1])
         self.assertNotIn('--dangerously-skip-permissions',seen_cmds[2])
-
-    def test_topic_18273_bridge_isolation_no_polling_and_instant_rollback(self):
-        import bridge
-        with patch.dict(r.CONF,bridge_enabled=True,bridge_topics=[18273]):
-            non_target=bridge.process_update_sync({'chat_id':-2,'thread_id':10,'user_id':1,'text':'stay hermes'})
-            self.assertFalse(non_target['handled']);self.assertTrue(non_target['fallback_to_hermes'])
-            self.assertEqual(non_target['reason'],'non_bridge_topic')
-            non_topic_cb=bridge.process_update_sync({'update_id':901,'callback_query':{'id':'c1','from':{'id':1},'data':'y'+'a'*32,'message':{'message_id':1,'chat':{'id':-2},'message_thread_id':617}}})
-            self.assertFalse(non_topic_cb['handled']);self.assertEqual(non_topic_cb['reason'],'non_bridge_topic')
-            with patch.object(r,'run_claude',side_effect=['첫응답','둘째응답']):
-                t1=bridge.process_update_sync({'chat_id':-2,'thread_id':18273,'user_id':1,'text':'안녕1'})
-                t2=bridge.process_update_sync({'chat_id':-2,'thread_id':18273,'user_id':1,'text':'안녕2'})
-            self.assertTrue(t1['handled']);self.assertTrue(t2['handled'])
-            self.assertTrue(any(e['params'].get('text')=='첫응답' for e in t1['replies']))
-            self.assertTrue(any(e['params'].get('text')=='둘째응답' for e in t2['replies']))
-            dis=r.DATA/'bridge.disabled'
-            dis.write_text('off')
-            try:
-                off=bridge.process_update_sync({'chat_id':-2,'thread_id':18273,'user_id':1,'text':'중단확인'})
-                self.assertFalse(off['handled']);self.assertTrue(off['fallback_to_hermes']);self.assertEqual(off['reason'],'bridge_disabled')
-            finally:
-                dis.unlink(missing_ok=True)
 
     def test_photo_download_retry_fallback_document_reply_and_agy(self):
         import io
@@ -2309,7 +2270,7 @@ class Review(unittest.TestCase):
         stale_wins=quota_sync.parse_agy_usage('Gemini Models\tFive Hour Limit Remaining\t18%\t2026-12-15T18:37:38Z\n', now_ts=1797360000.0)
         self.assertIsNone(stale_wins['five_hour']['reset_at'])
 
-        # 18. Round 5 polish: md_to_html nested heading bold, chunks HTML cap with fence, weekly JSON preamble, parallel gmail_search order, reply-before-bookkeeping order
+        # 18. Round 5 polish: md_to_html nested heading bold, chunks HTML cap with fence, parallel gmail_search order, reply-before-bookkeeping order
         h_out=r.md_to_html('### **Step 1**: 완료\n[파일](file:///tmp/a.py)')
         self.assertNotIn('<b><b>',h_out)
         self.assertIn('<b>Step 1: 완료</b>',h_out)
@@ -2318,15 +2279,6 @@ class Review(unittest.TestCase):
         c_parts=list(r.chunks(big_fence))
         self.assertGreaterEqual(len(c_parts),2)
         self.assertTrue(all(len(r.md_to_html(cp))<=4096 for cp in c_parts))
-        # weekly job handles prose preamble + fenced JSON
-        wdir=r.DATA/'cron'/'-2_5_1';wdir.mkdir(parents=True,exist_ok=True)
-        (wdir/'phrases.json').write_text(json.dumps({'phrases':{'read':['old']*5}}))
-        wdt=datetime.datetime(2025,1,5,4,0,tzinfo=r.KST)
-        wjob,=r.due_jobs(wdt);self.assertTrue(r.start_job(wjob))
-        with patch.dict(r.CONF,allow_scheduled_scripts=True), \
-             patch.object(r,'run_claude',return_value='갱신 결과:\n```json\n{"read":["새 문서 확인 중…","목록 검토 하는 중…"]}\n```'):
-            wres=r.run_job(self.t,wjob,wdt)
-        self.assertIn('changed: 1/1',wres)
         # parallel gmail_search preserves message order
         class FakeSearchResp:
             def __init__(self,body):self.status=200;self._b=json.dumps(body).encode()

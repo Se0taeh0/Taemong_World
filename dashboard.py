@@ -955,7 +955,7 @@ svg.chart { width: 100%; height: 220px; display: block; }
       <h2>기억 · 스킬 · 과거 대화 검색</h2>
       <div class="toolbar">
         <select id="scopeSelect"><option value="">전체 방</option></select>
-        <input id="searchInput" type="search" placeholder="키워드 검색 (예: 공모전, 재시작, 데이터베이스…)">
+        <input id="searchInput" type="search" placeholder="키워드 검색 (예: 회의, 재시작, 데이터베이스…)">
         <button id="searchBtn">검색</button>
       </div>
       <div class="grid two-col">

@@ -3,7 +3,7 @@ import sys, json, time, unittest
 from pathlib import Path
 from unittest.mock import patch, Mock
 from test_control import msg, Telegram, r, root
-import bridge, delivery, work_card
+import delivery, work_card
 from model_env import codex_env
 
 class Reliability(unittest.TestCase):
@@ -23,18 +23,6 @@ class Reliability(unittest.TestCase):
         self.assertEqual(sent['message_thread_id'],request['message_thread_id'])
         self.assertIsNone(sent.get('reply_to_message_id'))
 
-    def test_bridge_edit_617(self):
-        raw=dict(chat_id=-2,thread_id=617,user_id=1,message_id=812,text='first')
-        edit=dict(raw,text='second',edit_date=123)
-        with patch.dict(r.CONF,bridge_enabled=True,bridge_topics=[617]),patch.object(r,'handle') as handle:
-            for item in (raw,edit,edit):
-                bridge.process_update_sync(item)
-            self.assertEqual(handle.call_count,2)
-            self.assertTrue(handle.call_args.args[1]['_edited'])
-            self.assertEqual(handle.call_args.args[1]['text'],'second')
-        nested=bridge.normalize_update({'message':dict(msg('change',617),edit_date=124)})
-        self.assertIn('edited_message',nested)
-
     def test_edit_behind_other_topics(self):
         original=msg('original',617)
         r.enqueue([{'update_id':1,'message':original}]+[
@@ -46,28 +34,11 @@ class Reliability(unittest.TestCase):
 
     def test_cursor(self):
         r.enqueue([{'update_id':10}])
-        u=bridge.normalize_update({'message':msg('bridge')})
-        r.enqueue([u,u],bridge=True)
         self.assertEqual(r.kv_get('offset'),'11')
         self.assertEqual(r.enqueue([{'update_id':11}]),12)
-        self.assertEqual(r.DB.execute('select count(*) from inbound').fetchone(),(3,))
+        self.assertEqual(r.DB.execute('select count(*) from inbound').fetchone(),(2,))
         r.kv_set('offset',1700000000000)
         self.assertEqual(r.enqueue([]),0)
-
-    def test_capture(self):
-        r.enqueue([{'update_id':1,'message':msg('ordinary')}])
-        with patch.dict(r.CONF,bridge_enabled=True,bridge_topics=[18273]),patch.object(r,'handle') as handle:
-            bridge.process_update_sync({'update_id':2,'message':msg('capture',18273)})
-            self.assertEqual(handle.call_args.args[1]['text'],'capture')
-        self.assertEqual(r.DB.execute('select state from inbound where id=1').fetchone(),('queued',))
-
-    def test_capture_existing_id(self):
-        u={'update_id':12,'message':msg('ordinary',18273)}
-        r.enqueue([u])
-        with patch.dict(r.CONF,bridge_enabled=True,bridge_topics=[18273]),patch.object(r,'handle') as handle:
-            self.assertFalse(bridge.process_update_sync(u)['dispatched'])
-            handle.assert_not_called()
-        self.assertEqual(r.DB.execute('select state from inbound where id=12').fetchone(),('queued',))
 
     def test_final_draft(self):
         delete=Mock()

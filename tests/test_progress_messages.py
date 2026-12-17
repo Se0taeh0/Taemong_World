@@ -41,37 +41,6 @@ class WorkCardHints(unittest.TestCase):
         self.assertEqual(final.count('파일 읽기'), 24)
         self.assertIn('파일 수정 · 결과 미확인', final)
 
-    def test_local_phrase_refresh_and_bad_input(self):
-        with tempfile.TemporaryDirectory() as td:
-            path = Path(td).resolve()/'phrases.json'
-            def write(prefix):
-                words = [prefix + c + ' 파일을 읽는 중…' for c in '가나다라마바사']
-                path.write_text(json.dumps(dict(phrases=dict(read_file=words))))
-            def start():
-                card = WorkCard(None, phrase_file=path)
-                card.record(1, '파일 읽기')
-                return card
-            write('처음')
-            first = start()
-            self.assertIn('처음', first.render())
-            write('갱신')
-            self.assertIn('갱신', start().render())
-            self.assertIn('처음', first.render())
-            unsafe = ['비공개 ' + c + '\n다른 줄…' for c in '가나다라마바사']
-            path.write_text(json.dumps(dict(phrases=dict(read_file=unsafe))))
-            self.assertNotIn('비공개', start().render())
-            path.write_text('malformed')
-            self.assertIn('파일 읽기', start().render())
-            path.write_text('X' * 150000)
-            self.assertIn('파일 읽기', start().render())
-            other = Path(td).resolve()/'other'
-            other.mkdir()
-            write('갱신')
-            (other/'phrases.json').symlink_to(path)
-            card = WorkCard(None, phrase_file=other/'phrases.json')
-            card.record(1, '파일 읽기')
-            self.assertNotIn('갱신', card.render())
-
 
 class SeparateReplies(unittest.TestCase):
     def setUp(self):

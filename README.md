@@ -129,7 +129,6 @@ Start from [`examples/config.example.json`](examples/config.example.json). Key f
 | `reply_style` | Optional custom reply tone/formatting instruction for private rooms |
 | `auto_compact` / `compact_after_turns` | Automatically summarize & reset sessions after N turns |
 | `allow_external` | Enable optional Gmail / Notion / Browser / SSH adapters |
-| `allow_scheduled_scripts` | Explicit opt-in before cron jobs can run local scripts |
 
 ---
 
@@ -173,7 +172,7 @@ The test suite runs offline in isolated temporary copies with network syscalls b
 | `setup_wizard/` | Setup wizard (terminal, desktop, Windows) |
 | `tests/` | Test suites and fixtures, run by `offline.sh` |
 | `examples/` | Sample configuration files |
-| `ops/`, `scripts/` | Service units, restart tools, scheduled scripts |
+| `ops/`, `scripts/` | Service units, restart tools |
 
 ## Repository Layout
 

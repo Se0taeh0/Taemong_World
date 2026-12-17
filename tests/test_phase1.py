@@ -10,7 +10,6 @@ os.environ.update(HOME=str(root),TMPDIR=str(root),PATH='/usr/bin:/bin',RELAY_DAT
 (root/'routes.json').write_bytes((base/'examples/routes.example.json').read_bytes())
 import relay as r, store
 r.JOBS=base/'tests/jobs.fixture.json' 
-from scripts import contest_collect as cc
 
 def offline(event,args):
     if event in ('socket.connect','socket.getaddrinfo'):raise RuntimeError('network forbidden')
@@ -104,28 +103,15 @@ class Offline(unittest.TestCase):
         self.assertNotIn('demoXY',store.context(root/'assets'/r.scope('-2:15')))
         with self.assertRaises(ValueError):store.context(root/'assets'/r.scope('-2:15'),'../demo')
     def test_jobs(self):
-        jobs=r.active_jobs();self.assertEqual(len(jobs),4);tg=TG()
-        now=datetime.datetime(2025,1,5,8,tzinfo=r.KST)
-        for k,hr,m in [(r.DAILY,23,59),(r.WEEKLY,4,0),(r.COLLECT,5,0),(r.REPORT,8,0)]:
-            dt=now.replace(hour=hr,minute=m);self.assertEqual(list(r.due_jobs(dt)),[jobs[k]]);self.assertFalse(list(r.due_jobs(dt)))
-        folder=root/'cron/-2_5_1';folder.mkdir(parents=True)
-        (folder/'phrases.json').write_text(json.dumps({'phrases':{'read':['old']*5}}))
-        real=subprocess.run
-        def fake(args,**opts):
-            if str(args[-1]).endswith('contest_collect.py'):
-                self.assertEqual(opts['cwd'],folder);return subprocess.CompletedProcess(args,0,'fixture data')
-            return real(args,**opts)
-        def model(room,prompt,route,note):
-            if 'old' in prompt:return json.dumps({'read':['가상 문서 읽는 중…','목록 내용 확인 중…']})
-            return 'summary' if 'fixture data' in prompt else 'diary'
-        with patch.object(r,'run_codex',model),patch.object(subprocess,'run',fake),patch.dict(os.environ,RELAY_CHROMIUM='/usr/bin/true'):
+        jobs=r.active_jobs();self.assertEqual(list(jobs),[r.DAILY]);tg=TG()
+        now=datetime.datetime(2025,1,5,23,59,tzinfo=r.KST)
+        self.assertEqual(list(r.due_jobs(now)),[jobs[r.DAILY]]);self.assertFalse(list(r.due_jobs(now)))
+        with patch.object(r,'run_codex',return_value='diary'):
             self.assertEqual(r.run_job(tg,jobs[r.DAILY],now),'diary')
-            self.assertIn('changed: 1/1',r.run_job(tg,jobs[r.WEEKLY],now))
-            self.assertEqual(r.run_job(tg,jobs[r.COLLECT],now),'summary');self.assertEqual(len(tg.sent),2)
-            self.assertEqual(r.run_job(tg,jobs[r.REPORT],now),'summary');self.assertEqual(len(tg.sent),3)
-    def test_crawler(self):
-        with patch.object(cc,'SITES',[]),patch.object(cc,'probe_proxy',lambda:False),patch.object(cc,'STATE',str(root/'seen.json')),contextlib.redirect_stdout(io.StringIO()) as buf:cc.main()
-        self.assertTrue(buf.getvalue());self.assertTrue((root/'seen.json').exists())
+        self.assertEqual(tg.sent,['diary'])
+    def test_example_jobs_are_valid(self):
+        with patch.object(r,'JOBS',base/'examples/jobs.example.json'):
+            self.assertEqual(list(r.active_jobs()),[r.DAILY])
     def test_audio(self):
         exe=root/'ffmpeg';exe.write_text('#!/bin/sh\nfor x do :; done; printf fake > "$x"\n');exe.chmod(0o700)
         with patch.dict(os.environ,FFMPEG=str(exe)):
