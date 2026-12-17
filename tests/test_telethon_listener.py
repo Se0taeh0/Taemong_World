@@ -7,7 +7,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace as Obj
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 import telethon_listener as listener
 
 
@@ -19,6 +19,23 @@ def event(text, mid=1, sender=3, target=None, topic=5):
                get_reply_message=AsyncMock(return_value=Obj(
                    id=11, raw_text='do not persist',
                    get_sender=AsyncMock(return_value=Obj(id=8, bot=True, username=target)))))
+
+
+class RequiredSettings(unittest.TestCase):
+    def test_listener_stays_off_without_bot_or_peers(self):
+        client = Mock(side_effect=AssertionError('must not connect'))
+        modules = {'telethon': Obj(TelegramClient=client, events=None),
+                   'telethon.errors': Obj(SessionPasswordNeededError=Exception)}
+        base = {'TG_ENV_FILE': '/nonexistent', 'TG_API_ID': '1', 'TG_API_HASH': 'x'}
+        for extra, name in (({'TG_PEER_BOT_IDS': '3'}, 'TG_BOT_USERNAME'),
+                            ({'TG_BOT_USERNAME': 'test_bot'}, 'TG_PEER_BOT_IDS')):
+            with self.subTest(name), patch.dict('sys.modules', modules), \
+                 patch.dict('os.environ', {**base, **extra}, clear=True), \
+                 self.assertLogs(listener.log, 'ERROR') as logs, self.assertRaises(SystemExit) as stop:
+                asyncio.run(listener.run_listener())
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn(name, logs.output[0])
+        client.assert_not_called()
 
 
 class PeerListenerTest(unittest.TestCase):

@@ -2,6 +2,9 @@
 """Read-only Telethon listener that forwards peer-bot mentions/replies into relay.py's inbound queue.
 
 Never sends, edits, or deletes Telegram messages.
+
+Required in data/telethon.env: TG_API_ID, TG_API_HASH, TG_BOT_USERNAME (your bot)
+and TG_PEER_BOT_IDS (comma-separated IDs of the bots to listen to).
 """
 import argparse
 import asyncio
@@ -152,12 +155,15 @@ async def run_listener(auth_only: bool = False, qr_auth: bool = False):
     api_id = int(api_id_raw)
     session_path = os.environ.get('TG_SESSION_PATH', str(DEFAULT_SESSION))
     db_path = Path(os.environ.get('TG_STATE_DB', str(DEFAULT_DB)))
-    bot_username = os.environ.get('TG_BOT_USERNAME', 'Real_Taemong_bot').lstrip('@').lower()
+    bot_username = os.environ.get('TG_BOT_USERNAME', '').strip().lstrip('@').lower()
     allowed_chats = parse_id_set(os.environ.get('TG_PEER_CHAT_IDS', ''))
-    peer_bot_ids = parse_id_set(os.environ.get('TG_PEER_BOT_IDS', '9082044338,8853300813'))
+    peer_bot_ids = parse_id_set(os.environ.get('TG_PEER_BOT_IDS', ''))
     cooldown_sec = float(os.environ.get('TG_PEER_COOLDOWN_SEC', '1'))
 
     os.umask(0o077)
+    if not (auth_only or qr_auth) and not bot_username:
+        log.error('TG_BOT_USERNAME is empty; peer listener stays off')
+        raise SystemExit(2)
     if not (auth_only or qr_auth) and not peer_bot_ids:
         # Configuration error: exit 2 so systemd does not restart forever.
         log.error('TG_PEER_BOT_IDS is empty; peer listener stays off')
