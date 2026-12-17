@@ -127,7 +127,7 @@ def load_token():
 
 # ---------------- state ----------------
 _db_lock = threading.Lock()
-import delivery, intake, recovery, usage_week
+import delivery, intake, recovery
 DB = sqlite3.connect(DATA / 'state.db', check_same_thread=False)
 DB.execute('PRAGMA busy_timeout=5000')
 DB.execute('PRAGMA journal_mode=WAL')
@@ -1025,16 +1025,6 @@ def _agy_evict_room(room):
         sess = _agy_sessions.pop(str(room), None)
     if sess and sess.get('proc') is not None:
         _kill_proc_bg(sess['proc'])
-
-
-def _agy_evict_all():
-    with _agy_pool_lock:
-        items = [v[0] for v in _agy_pool.values()]
-        _agy_pool.clear()
-        items.extend(v['proc'] for v in _agy_sessions.values() if v.get('proc') is not None)
-        _agy_sessions.clear()
-    for proc in items:
-        _kill_proc_bg(proc)
 
 
 def _agy_cleanup_pool():
@@ -2101,7 +2091,6 @@ with DB:
         DB.execute('alter table inbound add column finished real')
     if 'account' in {x[1] for x in DB.execute('pragma table_info(usage)')}:
         DB.execute('CREATE INDEX IF NOT EXISTS usage_day_acc ON usage(day,account,model)')
-    usage_week.init(DB)
 handoff_store.init(sys.modules[__name__])
 
 
@@ -2311,8 +2300,6 @@ def measure(engine,model,u,*,context_size=None):
     with _db_lock,DB:
         DB.execute('insert into usage values(?,?,?,?,?,?,?)',(day,label,getattr(meter,'room','unknown'),time.time(),inputs,outputs,acc))
         total=DB.execute('select coalesce(sum(coalesce(inputs,0)+coalesce(outputs,0)), 0) from usage where day=? and model=? and account=?',(day,label,acc)).fetchone()[0]
-    sample=getattr(meter,'week_sample',None)
-    if sample is not None:sample.add(inputs,outputs,u)
     limits=CONF.get('limits')
     limit=limits.get(label) if isinstance(limits,dict) else None
     if type(limit) is int and limit>0 and total-inputs-outputs<limit<=total and getattr(meter,'tg',None):
@@ -2822,10 +2809,7 @@ def command(tg,room,text):
                 q_lines=[quota(p) for p in q_provs]
             finally:meter.account=None
             delayed=any(c.get('engine') in ('codex','agy') for c in CONF.get('choices',[])) or CONF.get('default',{}).get('engine') in ('codex','agy')
-            with _db_lock,DB:
-                study=usage_week.render(DB,str(datetime.datetime.now(KST).date()),finalize=True)
-            send(quota_view.format_usage(acc,rows,q_lines,delayed)+'\n\n'+_room_usage(room)
-                 +('\n\n'+study if study else ''))
+            send(quota_view.format_usage(acc,rows,q_lines,delayed)+'\n\n'+_room_usage(room))
         elif op=='/compact':
             out=compact_conversation(room)
             kv_set('compact_fail:'+scope(room),'')
@@ -4099,7 +4083,6 @@ def process(tg, msg, called):
     threading.Thread(target=typing_loop,args=(tg,chat_id,thread_id,stop,),daemon=True).start()
     artifacts=[]
     explicit_files=[]
-    week_sample=usage_week.Sample() if private else None
     try:
         if guest:
             session_plan(room,route)
@@ -4236,8 +4219,7 @@ def process(tg, msg, called):
                                 lane=(cur_acc,route['engine'],route['model'])
                                 started=time.monotonic()
                                 try:
-                                    with week_sample.round(meter) if week_sample else contextlib.nullcontext():
-                                        out=_model_reply(fn,room,prompt,route,note,job,steps,streamer)
+                                    out=_model_reply(fn,room,prompt,route,note,job,steps,streamer)
                                 except RateLimitError:
                                     lane_rank.observe(room,lane,0,limited=True)
                                     raise
@@ -4459,12 +4441,6 @@ def process(tg, msg, called):
         voice = False
         state='처리 실패'
     finally:
-        if week_sample is not None:
-            try:
-                with _db_lock,DB:
-                    week_sample.save(DB,str(datetime.datetime.now(KST).date()))
-            except sqlite3.Error:
-                log.warning('weekly usage write failed')
         artifacts=list(getattr(meter,'artifacts',()) or ())
         meter.capture_request=''
         meter.account=None;meter.task_tokens=0;meter.max_task_tokens=0;meter.delegates=0;meter.on_chunk=None;meter.artifacts=None;meter.turn_base_usage=None
@@ -4841,18 +4817,12 @@ def _maybe_sync_quota(tg=None):
 
 
 def scheduler(tg):
-    last_study_day=None
     while control.managed:
         try:
             if _draining.is_set():
                 break
             _agy_reap_expired()
             _maybe_sync_quota(tg)
-            today=str(datetime.datetime.now(KST).date())
-            if today!=last_study_day:
-                with _db_lock,DB:
-                    usage_week.render(DB,today,finalize=True)
-                last_study_day=today
             if not _is_restart_pending():
                 for j in due_jobs(datetime.datetime.now(KST)):
                     if _draining.is_set() or _is_restart_pending():
@@ -4913,35 +4883,6 @@ def _is_restart_pending():
         return True
     kv_set('restart_pending', '')
     return False
-
-
-def _merge_restart_notify(room, now=None):
-    now = time.time() if now is None else float(now)
-    with _db_lock, DB:
-        DB.execute('BEGIN IMMEDIATE')
-        rooms = []
-        row = DB.execute("select v from kv where k='restart_notify'").fetchone()
-        if row and row[0]:
-            try:
-                prev = json.loads(row[0])
-                if isinstance(prev, dict) and now - float(prev.get('ts') or 0) <= 1800:
-                    prev_rooms = prev.get('rooms')
-                    if isinstance(prev_rooms, list):
-                        for rm in prev_rooms:
-                            if isinstance(rm, str) and rm and rm not in rooms:
-                                rooms.append(rm)
-                    elif isinstance(prev.get('room'), str) and prev['room']:
-                        rooms.append(prev['room'])
-            except Exception:
-                pass
-        if room and room not in rooms:
-            rooms.append(room)
-        if rooms:
-            DB.execute(
-                "insert or replace into kv values('restart_notify', ?)",
-                (json.dumps({'rooms': rooms, 'room': rooms[0], 'ts': now}),),
-            )
-    return rooms
 
 
 def _other_active_work(exclude_uid=None, exclude_task=None):

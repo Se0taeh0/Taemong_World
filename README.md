@@ -149,6 +149,8 @@ Start from [`examples/config.example.json`](examples/config.example.json). Key f
 | `/open` / `/click` | Optional isolated browser broker commands |
 | `/restart` | Trigger a graceful, drain-protected restart |
 
+Compare token use with the same model, tasks and starting context. Divide total input and output tokens by the number of measured requests. Report cached reads separately when available. A smaller source tree alone does not establish runtime savings.
+
 ---
 
 ## Running Tests
