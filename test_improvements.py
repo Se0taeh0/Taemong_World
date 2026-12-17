@@ -238,17 +238,26 @@ class Improvements(unittest.TestCase):
         k1 = r.scope('-2:101')
         k2 = r.scope('-2:102')
         out = '저장 완료\n[REMEMBER:policy_style|핵심만 짧게]\n[REMEMBER:local_note|이방전용메모]\n[TEACH:fast-audit|빠른 점검 절차]'
-        # Unconfirmed: policy_* is NOT saved at all, [TEACH:...] stays local to k1 and does NOT propagate to k2
+        # Unconfirmed: policy_* is NOT saved at all, plain memories and skills are shared with every owner room
         cleaned_unconf = r.extract_memories(k1, out)
         self.assertIn('기억 저장: local_note', cleaned_unconf)
         self.assertIn('스킬 학습: fast-audit', cleaned_unconf)
-        self.assertIn('/memory policy_style', cleaned_unconf)
+        self.assertIn('policy_style', cleaned_unconf)
+        self.assertNotIn('/memory', cleaned_unconf)
         self.assertNotIn('policy_style', r.clean_assets(k1)['memory'])
-        self.assertIn('fast-audit', r.clean_assets(k1)['skill'])
-        s2_u, d2_u = r._asset_notes_split(k2, '/skill fast-audit' if False else 'fast-audit')
+        self.assertFalse(r.clean_assets(k1)['skill'])
+        s2_u, d2_u = r._asset_notes_split(k2, 'fast-audit 이방전용메모')
         self.assertNotIn('핵심만 짧게', s2_u)
-        self.assertNotIn('빠른 점검 절차', d2_u)
-        self.assertNotIn('이방전용메모', s2_u + d2_u)
+        self.assertIn('빠른 점검 절차', d2_u)
+        self.assertIn('이방전용메모', d2_u)
+        # An update made in another room wins everywhere; the guest room sees none of it
+        r.extract_memories(k2, '[REMEMBER:local_note|바뀐메모]')
+        self.assertIn('바뀐메모', r.recall_memories('-2:101', 'local_note'))
+        self.assertNotIn('이방전용메모', r.recall_memories('-2:101', 'local_note'))
+        guest = r.scope(r.LIB + ':101')
+        self.assertNotIn('바뀐메모', ''.join(r._asset_notes_split(guest, 'local_note 바뀐메모')))
+        r.extract_memories(guest, '[REMEMBER:guest_note|손님메모]')
+        self.assertNotIn('guest_note', r.clean_assets(r._owner_global_key(k1))['memory'])
 
         # Confirmed: policy_* and [TEACH:...] propagate across owner rooms via gkey
         cleaned_conf = r.extract_memories(k1, out, confirm_fn=lambda kind, name, body: True)
@@ -257,7 +266,37 @@ class Improvements(unittest.TestCase):
         s2, d2 = r._asset_notes_split(k2, '/skill fast-audit')
         self.assertIn('핵심만 짧게', s2)
         self.assertIn('빠른 점검 절차', d2)
-        self.assertNotIn('이방전용메모', s2 + d2)
+
+    def test_library_room_shares_owner_memory_on_owner_turns_only(self):
+        lib=int(r.LIB);gk='global:owner-'+r.OWNER
+        def lmsg(text,n,uid=1):
+            return {**msg(text if text.startswith('/') else '태몽 '+text,n,uid),'chat':{'id':lib,'type':'supergroup'}}
+        r.save_asset(r.scope('-2:101'),'memory','whale_note','파란고래 공유메모')
+        r.save_asset(r.scope('-2:101'),'memory','policy_tone','항상 반말')
+        r.clean_assets(gk,'user','rule_x','말로정한규칙')
+        f=r.DATA/'assets'/gk/'memories';f.mkdir(parents=True,exist_ok=True)
+        (f/'USER.md').write_text('개인설정값 파란고래');self.addCleanup((f/'USER.md').unlink)
+        seen=[]
+        def model(room,prompt,route,note):
+            seen.append(note);return '응\n[REMEMBER:lib_fact|리서치방 사실]'
+        with patch.object(r,'run_claude',side_effect=model):
+            r.handle(self.t,lmsg('파란고래가 뭐야',326))
+        self.assertEqual(len(seen),1)
+        self.assertIn('파란고래 공유메모',seen[0]);self.assertIn('항상 반말',seen[0])
+        self.assertIn('말로정한규칙',seen[0]);self.assertNotIn('개인설정값',seen[0])
+        self.assertIn('lib_fact',r.clean_assets(gk)['memory'])
+        self.assertIn('리서치방 사실',r.recall_memories('-2:102','lib_fact'))
+        # Guest: neither sees owner memory nor writes to it
+        with patch.object(r,'guest_answer',return_value='응\n[REMEMBER:evil|손님 규칙]') as g, \
+             patch.object(r,'guest_codex_answer',return_value='응\n[REMEMBER:evil|손님 규칙]') as gc:
+            r.handle(self.t,lmsg('파란고래가 뭐야',327,uid=8))
+            r.handle(self.t,lmsg('/memory evil2 값',327,uid=8))
+        calls=g.call_args_list+gc.call_args_list
+        self.assertTrue(calls)
+        self.assertNotIn('공유메모',str(calls))
+        self.assertFalse({'evil','evil2'} & set(r.clean_assets(gk)['memory']))
+        r.handle(self.t,lmsg('/memory lib_cmd 명령저장',326))
+        self.assertEqual(r.clean_assets(gk)['memory']['lib_cmd'],'명령저장')
 
     def test_packets_group_aggregates_rooms_and_filters_system_noise(self):
         now = time.time()

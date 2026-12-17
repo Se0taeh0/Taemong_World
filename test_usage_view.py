@@ -24,11 +24,11 @@ class UsageViewTest(unittest.TestCase):
             'agy 자체 추정 잔량 75% (실제 구독 잔량 아님) · 초기화 미확인',
         ], False)
         self.assertIn('총 0 토큰', summary)
-        self.assertIn('Claude · 실제 구독 잔량 (최근 세션 기준)\n  5시간 94%', summary)
+        self.assertIn('🟠 Claude · 실제 구독 잔량 (최근 세션 기준)\n  5시간 94%', summary)
         self.assertIn('\n  주간 89%', summary)
         self.assertIn('초기화 01/02 09:30', summary)
-        self.assertIn('Codex · 미확인', summary)
-        self.assertIn('Gemini (AGY) · 자체 추정 잔량 75%', summary)
+        self.assertIn('⚪ Codex · 미확인', summary)
+        self.assertIn('🔵 Gemini (AGY) · 자체 추정 잔량 75%', summary)
         self.assertNotIn('작업 종료 후', summary)
 
 

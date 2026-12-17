@@ -31,7 +31,7 @@ class Actions(TestCase):
             for op in ('save_skill','save_user'):
                 r.run_tool_step(None,'-2:802',None,dict(relay_tool=op,name='example',content='사용 예시'))
             key=r.scope('-2:802')
-            self.assertEqual(r.clean_assets(key)['skill']['example'],'사용 예시')
+            self.assertEqual(r.clean_assets(r._owner_global_key(key))['skill']['example'],'사용 예시')
             self.assertEqual(r.clean_assets(r._owner_global_key(key))['user']['example'],'사용 예시')
 
     def test_tts(self):

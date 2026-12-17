@@ -142,8 +142,8 @@ DASHBOARD_TOKEN=my-secret python3 dashboard.py --port 8787 --allow-control
 | `/compact` | 현재 대화 요약 및 컨텍스트 압축 |
 | `/claude`, `/gpt`, `/gemini` | 이 방의 AI를 바로 전환 (예: `/claude opus`) |
 | `/usage` | 총 토큰 사용량 및 연동 프로바이더 잔여 한도 조회 |
-| `/memory` | 저장된 방 기억 조회 |
-| `/teach` / `/erase` | 방 전용 스킬/기억 저장 및 삭제 |
+| `/memory` | 저장된 기억 조회 (소유자의 모든 방 공유) |
+| `/teach` / `/erase` | 공용 스킬 저장("앞으로 ~해"처럼 말로 해도 저장) / 현재 방의 로컬 이력 삭제 |
 | `/common` | 방 간 공유 컨텍스트 조회 및 설정 |
 | `/search` | 방 이력 및 공유 인계 기록 검색 |
 | `/gmail` / `/notion` / `/vault` | 선택형 외부 검색 어댑터 (오너 전용, `allow_external: true` 필요) |

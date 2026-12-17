@@ -142,8 +142,8 @@ Start from [`config.example.json`](config.example.json). Key fields:
 | `/compact` | Summarize current context and compress session history |
 | `/claude`, `/gpt`, `/gemini` | Switch this room's AI directly (e.g. `/claude opus`) |
 | `/usage` | Show total token usage and synced provider quotas |
-| `/memory` | Inspect or recall stored room memories |
-| `/teach` / `/erase` | Save or remove reusable room skills/memories |
+| `/memory` | Inspect or save memories shared across the owner's rooms |
+| `/teach` / `/erase` | Save a shared skill (plain-language requests also work) / erase this room's local history |
 | `/common` | Inspect or toggle cross-room shared context |
 | `/search` | Search room history / shared handoffs |
 | `/gmail` / `/notion` / `/vault` | Optional external search adapters (owner-only, requires `allow_external: true`) |

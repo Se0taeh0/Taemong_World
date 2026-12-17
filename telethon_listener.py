@@ -159,7 +159,9 @@ async def run_listener(auth_only: bool = False, qr_auth: bool = False):
 
     os.umask(0o077)
     if not (auth_only or qr_auth) and not peer_bot_ids:
-        raise SystemExit('TG_PEER_BOT_IDS must contain registered bot IDs')
+        # Configuration error: exit 2 so systemd does not restart forever.
+        log.error('TG_PEER_BOT_IDS is empty; peer listener stays off')
+        raise SystemExit(2)
     client = TelegramClient(session_path, api_id, api_hash)
     if qr_auth:
         import getpass

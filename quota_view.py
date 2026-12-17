@@ -81,8 +81,8 @@ def format_quota(data_dir, conf, provider, acc, kst):
 
 def _quota_block(line):
     provider, _, detail = line.partition(' ')
-    name = {'claude': 'Claude', 'codex': 'Codex', 'gemini': 'Gemini',
-            'agy': 'Gemini (AGY)'}.get(provider, provider)
+    name = {'claude': '🟠 Claude', 'codex': '⚪ Codex', 'gemini': '🔵 Gemini',
+            'agy': '🔵 Gemini (AGY)'}.get(provider, provider)
     if detail == '구독 잔량/초기화 미확인':
         return f'{name} · 미확인'
     # Keep the source and distinguish local estimates from subscription data.

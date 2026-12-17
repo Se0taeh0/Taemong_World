@@ -632,7 +632,7 @@ class Review(unittest.TestCase):
         self.assertTrue(any('기억 저장: db_choice' in s for s in sent))
         self.assertFalse(any('[REMEMBER:' in s for s in sent))
         key=r.scope('-2:424')
-        self.assertEqual(r.clean_assets(key)['memory']['db_choice'],'SQLite WAL 사용')
+        self.assertEqual(r.clean_assets(r._owner_global_key(key))['memory']['db_choice'],'SQLite WAL 사용')
         steps=[json.dumps({'relay_tool':'recall','query':'WAL'}),'recall-ok']
         seen_inputs=[]
         def model(room,prompt,route,note):
@@ -797,7 +797,7 @@ class Review(unittest.TestCase):
         sent=[kw['text'] for m,kw in self.t.events if m=='sendMessage']
         self.assertTrue(any('스킬 학습: deploy_bot' in x for x in sent))
         key=r.scope('-2:433')
-        self.assertEqual(r.clean_assets(key)['skill']['deploy_bot'],'배포 전 --check 먼저 실행')
+        self.assertEqual(r.clean_assets(r._owner_global_key(key))['skill']['deploy_bot'],'배포 전 --check 먼저 실행')
         r.clean_assets(key,'memory','server_rule','오라클서버에서 데이터베이스 백업 진행')
         self.assertIn('오라클서버에서 데이터베이스 백업 진행',r.recall_memories('-2:433','데이터베이스는 어떻게?'))
         self.assertNotIn('server_rule',r.recall_memories('-2:433','고양이'))
@@ -970,7 +970,7 @@ class Review(unittest.TestCase):
         self.assertEqual(len(rows),1)
         lane=json.loads(rows[0][0])
         self.assertEqual(lane[0],'B');self.assertEqual(lane[1],'codex');self.assertEqual(rows[0][1],codex_sid)
-        self.assertEqual(r.clean_assets(r.scope('-2:438'))['memory']['bullet_k'],'불렛 기억 테스트')
+        self.assertEqual(r.clean_assets(r._owner_global_key(r.scope('-2:438')))['memory']['bullet_k'],'불렛 기억 테스트')
         r.store.record(r.DATA,r.scope('-2:438'),'user','데이터베이스에서 백업 작업 진행')
         self.assertIn('데이터베이스에서 백업',r.recall_memories('-2:438','데이터베이스는?'))
 

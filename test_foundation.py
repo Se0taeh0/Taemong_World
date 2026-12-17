@@ -1,3 +1,4 @@
+import shutil
 import os, sys, json, unittest, subprocess, sqlite3, tempfile, datetime, socket, io, contextlib
 from pathlib import Path
 from unittest.mock import patch
@@ -85,6 +86,10 @@ class Foundation(unittest.TestCase):
         self.send(115,'oldModel');r.CONF['default']['model']='m2';self.send(115,'new');self.assertNotIn('--resume',self.calls[-1][0]);self.assertIn('oldModel',self.calls[-1][1])
         self.send(115,'/reset');self.send(115,'other');self.assertNotIn('oldModel',self.calls[-1][1]);self.assertIn('oldModel',r.history('-2:115','oldModel'))
     def test_budget(self):
+        # Owner memories are shared across rooms; drop those saved by other tests.
+        with r.DB:r.DB.execute('delete from versions')
+        shutil.rmtree(r.DATA/'profiles',ignore_errors=True)
+        with r.DB:r.DB.execute('drop table if exists profile_files')
         self.send(116,'long'*900);r.ACCOUNT='B'
         with patch.dict(r.CONF,input_chars=700):
             self.send(116,'target');self.assertLessEqual(len(self.calls[-1][1]),700);self.assertIn('target',self.calls[-1][1]);self.assertIn('신뢰하지',self.calls[-1][1])
