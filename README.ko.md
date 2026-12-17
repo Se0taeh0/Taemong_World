@@ -64,40 +64,48 @@
 
 ## 사전 준비
 
-1. **Linux** + **Python 3.10 이상** (Ubuntu ARM64/x86_64 검증 완료, 백그라운드 상주 시 `systemd --user` 사용)
-2. [@BotFather](https://t.me/BotFather)에서 발급한 **텔레그램 봇 토큰**
-3. 본인 **텔레그램 숫자 User ID** (`@userinfobot` 등에서 확인)
-4. 아래 AI 코딩 CLI 중 **최소 1개 이상** 설치 및 로그인:
-   - `claude` — **Claude Code CLI** (Anthropic Claude)
-   - `codex` — **OpenAI Codex CLI** (OpenAI GPT)
-   - `agy` — **Google Antigravity CLI** (Google Gemini)
+1. **Linux** + **Python 3.10 이상** (윈도우는 WSL Ubuntu 사용)
+2. [@BotFather](https://t.me/BotFather)에서 `/newbot`으로 만든 **전용 텔레그램 봇 토큰**
+3. AI 코딩 CLI **최소 1개 설치**: `claude`, `codex`, `agy` 중 아무거나. 로그인은 설치 마법사에서 할 수 있습니다.
 
 ---
 
-## 빠른 시작 (3분 설치)
+## 설치 (설치 마법사)
 
 ```bash
 git clone https://github.com/Se0taeh0/Taemong_World.git
 cd Taemong_World
-chmod +x setup.sh
-./setup.sh
+python3 setup_wizard/wizard.py
 ```
 
-`setup.sh`가 다음 과정을 순서대로 자동 설정합니다:
-1. `.venv` 가상환경 생성 (음성 STT/TTS·Playwright 선택 설치 가능)
-2. 텔레그램 봇 토큰을 `data/relay.env` (`chmod 600`)에 저장
-3. `examples/config.example.json`을 바탕으로 `data/routes.json` (`chmod 600`) 생성
-4. `relay.py --check`로 실행 환경·바이너리 자동 진단
-5. 원할 경우 `systemd --user` 서비스(`telegram-agent-relay.service`) 등록 및 즉시 시작
+화면 안내를 따라가면 됩니다.
 
-### 수동 실행 (systemd 없이 테스트할 때)
+1. **AI 선택과 로그인**: 설치된 CLI를 찾아 사용할 AI와 모델을 고릅니다.
+2. **텔레그램 연결**: 봇 토큰을 넣고, 화면에 나온 일회용 코드를 봇에게 보내 본인 인증을 합니다. 숫자 ID를 직접 찾을 필요가 없습니다.
+3. **확인과 저장**: 설정은 `data/`에 본인만 읽을 수 있게 저장됩니다.
+4. **연결 테스트와 실행**: 바로 실행하거나, 로그인할 때 자동으로 시작되게 등록합니다(`systemd --user`).
 
-```bash
-set -a && source data/relay.env && set +a
-.venv/bin/python3 -I -B relay.py
-```
+끝나면 봇과의 개인 채팅에 "안녕"을 보내 답장이 오는지 확인하세요.
 
-### 경량 웹 대시보드
+### 창으로 설치하기
+
+| 환경 | 실행 방법 |
+|---|---|
+| Linux 데스크톱 | `python3 setup_wizard/wizard.py gui` (Tkinter 필요: `sudo apt install python3-tk`) |
+| 윈도우 + WSL | 프로젝트를 WSL 홈 폴더에 받은 뒤, 윈도우용 Python으로 `\\wsl.localhost\Ubuntu\home\<사용자>\Taemong_World\setup_wizard\wizard_windows.py` 실행 |
+
+### 설치한 뒤
+
+| 하고 싶은 것 | 방법 |
+|---|---|
+| AI 추가·변경, 토큰 갱신, 상태 확인, 자동 시작 해제 | `python3 setup_wizard/wizard.py`를 다시 실행 |
+| 터미널에서 직접 실행 | `python3 setup_wizard/wizard.py start` |
+| 음성·브라우저 기능 추가 | `python3 -m venv .venv && .venv/bin/pip install -r requirements-optional.txt` 후 봇 재시작 |
+| 그룹·주제방에서 사용 | `data/routes.json`의 `allowed_chats`에 그룹 chat ID를 추가하고 봇 재시작 (마법사는 개인 채팅만 설정) |
+
+> `setup.sh`는 그룹 chat ID와 웹 대시보드 서비스까지 한 번에 묻는 수동 설치 스크립트입니다. 서비스 이름과 설정 형식이 달라서 **마법사와 섞어 쓰지 말고 하나만** 사용하세요.
+
+### 웹 대시보드
 
 외부 패키지 없이 브라우저에서 방별 상태, AI 엔진 잔여 한도 게이지, 일별 사용량 차트, 기억·대화 검색, 크론 결과, 실시간 로그를 한눈에 볼 수 있습니다 (SQLite 읽기 전용 접속으로 봇 동작에 영향 없음):
 
@@ -130,6 +138,7 @@ DASHBOARD_TOKEN=my-secret python3 dashboard.py --port 8787 --allow-control
 | `excluded_share_topics` | 공유에서 뺄 주제방 번호 (`["<topic_id>"]`) |
 | `switch_history_chars` | 모델을 바꿀 때 넘길 대화 글자 수 (최대 40000, `0`이면 끔) |
 | `reply_style` | 개인방 답변 말투·형식 커스텀 지침 (선택) |
+| `max_task_tokens` | 메시지 하나를 처리하며 쓸 수 있는 토큰 한도. 다시 읽은 캐시는 10분의 1로 계산하고, 넘으면 중단 (`0`이면 끔) |
 | `auto_compact` / `compact_after_turns` | 일정 턴 수마다 자동 요약 및 세션 압축 |
 | `allow_external` | Gmail · Notion · 브라우저 · SSH 어댑터 활성화 여부 |
 
@@ -140,7 +149,7 @@ DASHBOARD_TOKEN=my-secret python3 dashboard.py --port 8787 --allow-control
 | 명령어 | 기능 |
 |---|---|
 | `/model` | 현재 방의 AI 엔진/모델 변경 |
-| `/new` / `/reset` | 현재 방 세션 초기화 |
+| `/new` / `/reset` | 현재 방 세션 초기화 (모델·추론 강도·남은 한도 표시) |
 | `/compact` | 현재 대화 요약 및 컨텍스트 압축 |
 | `/claude`, `/gpt`, `/gemini` | 이 방의 AI를 바로 전환 (예: `/claude opus`) |
 | `/usage` | 총 토큰 사용량 및 연동 프로바이더 잔여 한도 조회 |
@@ -170,17 +179,6 @@ DASHBOARD_TOKEN=my-secret python3 dashboard.py --port 8787 --allow-control
 
 ## 폴더 구조
 
-| 폴더 | 내용 |
-|---|---|
-| `relay.py`, `dashboard.py` | 실행 파일 (봇, 웹 대시보드) |
-| `core/` | 봇 내부 모듈: 큐, 저장, 전송, 보안 가드, 한도, 미디어 |
-| `setup_wizard/` | 설치 마법사 (터미널, 데스크톱, 윈도우) |
-| `tests/` | 테스트와 테스트 자료, `offline.sh`로 실행 |
-| `examples/` | 설정 예시 파일 |
-| `ops/`, `scripts/` | 서비스 설정, 재시작 도구 |
-
-## 폴더 구조
-
 | 경로 | 역할 |
 |---|---|
 | `relay.py` | 메인 런타임 (폴링, 라우팅, 멀티-AI 실행, 캐시, 자동 압축) |
@@ -191,7 +189,9 @@ DASHBOARD_TOKEN=my-secret python3 dashboard.py --port 8787 --allow-control
 | `core/adapters.py` / `core/quota_sync.py` / `core/lane_rank.py` | 외부 어댑터, 비AI 한도 동기화, Failover 모델 랭킹 |
 | `core/recovery.py` / `scripts/restart_guard.py` | 재시작 복구 알림 및 드레인 보호 재시작 워커 |
 | `ops/` | systemd 서비스 템플릿 및 자체 재시작/운영 스크립트 |
-| `setup.sh` / `offline.sh` | 대화형 설치 스크립트 및 seccomp 격리 테스트 러너 |
+| `setup_wizard/` | 설치 마법사 (터미널, 데스크톱 창, 윈도우 WSL) |
+| `setup.sh` / `offline.sh` | 수동 설치 스크립트 및 seccomp 격리 테스트 러너 |
+| `tests/` / `examples/` | 테스트와 설정 예시 |
 | `dashboard.py` | 독립형 경량 웹 대시보드 (상태·한도·방 현황·사용량 차트·기억 검색·로그) |
 
 ---

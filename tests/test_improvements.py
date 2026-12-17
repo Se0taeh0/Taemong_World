@@ -616,6 +616,43 @@ class Improvements(unittest.TestCase):
             self.assertEqual(r._task_token_limit('-2:9103', {}), 1500000)
             self.assertEqual(r._task_token_limit('-2:903', {'max_task_tokens': 50}), 50)
 
+    def test_new_session_shows_model_reasoning_and_quota(self):
+        qdir = r.DATA / 'quota'
+        qdir.mkdir(exist_ok=True, mode=0o700)
+        now = time.time()
+        f = qdir / 'claude-B.json'
+        self.addCleanup(f.unlink, missing_ok=True)
+        f.write_text(json.dumps({
+            'provider': 'claude', 'account': 'B', 'remaining_pct': 32, 'as_of': now,
+            'reset_at': now + 3600, 'source': 'claude_cli', 'windows': {
+                'five_hour': {'remaining_pct': 32, 'reset_at': now + 3600},
+                'weekly': {'remaining_pct': 82, 'reset_at': now + 86400}}}))
+        f.chmod(0o600)
+        key = r.scope('-2:205')
+        r.kv_set('model:' + key, json.dumps({'engine': 'claude', 'model': 'claude-test-x'}))
+        r.kv_set('reasoning:' + key, 'high')
+        r.kv_set('account:' + key, 'B')
+        with patch.dict(r.CONF, {'quota_providers': ['claude']}):
+            for command in ('/new', '/reset'):
+                r.handle(self.t, msg(command, 205))
+                text = self.t.events[-1][1]['text']
+                for part in ('새로 시작', 'claude-test-x', '추론 high', '5시간 32%', '주간 82%'):
+                    self.assertIn(part, text)
+            self.assertNotIn('한도', r._session_info_text('-2:205', show_quota=False))
+            f.unlink()
+            self.assertIn('미확인', r._session_info_text('-2:205'))
+        with patch.object(r, 'route_for', side_effect=ValueError):
+            self.assertEqual(r._session_info_text('-2:205'), '')
+
+    def test_daily_report_merges_parts_into_one(self):
+        seen=[]
+        def ask(p):
+            seen.append(p);return '최종' if '[메모]' in p else f'메모{len(seen)}'
+        self.assertEqual(r.daily_report('지시',['앞','뒤'],ask,'2026-01-02'),'최종')
+        self.assertEqual(len(seen),3)
+        self.assertLess(seen[2].index('메모1'),seen[2].index('메모2'))
+        seen.clear();r.daily_report('지시',['하나'],ask,'2026-01-02');self.assertEqual(len(seen),1)
+
     def test_r1_2_token_limit_reply_delivery_and_agy_delta_usage(self):
         # 1. _stream_cb uses delta from meter.turn_base_usage without double counting cache_read_tokens
         j = r.control.Job((r.scope('-2:702'), 1))

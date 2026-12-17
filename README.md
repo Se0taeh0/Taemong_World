@@ -64,40 +64,48 @@ Background Operations
 
 ## Prerequisites
 
-1. **Linux** with **Python 3.10+** (tested on Ubuntu / ARM64 & x86_64; `systemd --user` optional for background daemon).
-2. A **Telegram Bot Token** from [@BotFather](https://t.me/BotFather).
-3. Your numeric **Telegram User ID** (e.g., via `@userinfobot`).
-4. At least **one** supported AI CLI installed and logged in on the host:
-   - `claude` — **Claude Code CLI** (Anthropic Claude)
-   - `codex` — **OpenAI Codex CLI** (OpenAI GPT)
-   - `agy` — **Google Antigravity CLI** (Google Gemini)
+1. **Linux** with **Python 3.10+** (on Windows, use WSL Ubuntu).
+2. A **dedicated Telegram bot token**, created with `/newbot` in [@BotFather](https://t.me/BotFather).
+3. At least **one** AI coding CLI installed: `claude`, `codex` or `agy`. You can log in from the wizard.
 
 ---
 
-## Quick Start (3 Minutes)
+## Installation (Setup Wizard)
 
 ```bash
 git clone https://github.com/Se0taeh0/Taemong_World.git
 cd Taemong_World
-chmod +x setup.sh
-./setup.sh
+python3 setup_wizard/wizard.py
 ```
 
-`setup.sh` walks you through:
-1. Creating `.venv` (and optionally installing voice/browser extras from `requirements-optional.txt`).
-2. Writing `data/relay.env` (`chmod 600`) with your Telegram bot token.
-3. Generating `data/routes.json` (`chmod 600`) from `examples/config.example.json` with your `owner_id`, bot username, and default AI engine.
-4. Running `relay.py --check` to verify binaries and auth.
-5. Optionally installing and starting `telegram-agent-relay.service` via `systemd --user`.
+Follow the prompts (the terminal wizard is in Korean; the desktop window also offers English):
 
-### Manual Run (without systemd)
+1. **Choose and log in to an AI**: the wizard finds installed CLIs and lets you pick models.
+2. **Connect Telegram**: enter the bot token, then send the one-time code to your bot to verify it is you. No need to look up your numeric ID.
+3. **Review and save**: settings are stored in `data/`, readable only by you.
+4. **Test and run**: start now, or register the bot to start at login (`systemd --user`).
 
-```bash
-set -a && source data/relay.env && set +a
-.venv/bin/python3 -I -B relay.py
-```
+When it finishes, send "hi" to your bot in a private chat and check that it replies.
 
-### Lightweight Web Dashboard
+### Desktop window
+
+| Environment | How to run |
+|---|---|
+| Linux desktop | `python3 setup_wizard/wizard.py gui` (needs Tkinter: `sudo apt install python3-tk`) |
+| Windows + WSL | Clone into your WSL home folder, then run `\\wsl.localhost\Ubuntu\home\<user>\Taemong_World\setup_wizard\wizard_windows.py` with Windows Python |
+
+### After installing
+
+| To do this | Do this |
+|---|---|
+| Add or change AIs, renew the token, check status, disable autostart | Run `python3 setup_wizard/wizard.py` again |
+| Run in a terminal | `python3 setup_wizard/wizard.py start` |
+| Add voice and browser features | `python3 -m venv .venv && .venv/bin/pip install -r requirements-optional.txt`, then restart the bot |
+| Use groups and topics | Add the group chat ID to `allowed_chats` in `data/routes.json` and restart (the wizard sets up private chat only) |
+
+> `setup.sh` is a manual installer that also asks for a group chat ID and a web dashboard service. It uses a different service name and settings format, so **pick one installer and do not mix them**.
+
+### Web Dashboard
 
 Inspect live room states, provider quota gauges, usage charts, memory/history search, cron status, and logs from your browser (zero extra dependencies, strictly read-only SQLite access):
 
@@ -130,6 +138,7 @@ Start from [`examples/config.example.json`](examples/config.example.json). Key f
 | `excluded_share_topics` | Topic IDs that never share (`["<topic_id>"]`) |
 | `switch_history_chars` | Conversation passed on when the model changes, in characters (max 40000, `0` disables) |
 | `reply_style` | Optional custom reply tone/formatting instruction for private rooms |
+| `max_task_tokens` | Token cap per message. Cached rereads count as a tenth; work stops above the cap (`0` disables) |
 | `auto_compact` / `compact_after_turns` | Automatically summarize & reset sessions after N turns |
 | `allow_external` | Enable optional Gmail / Notion / Browser / SSH adapters |
 
@@ -140,7 +149,7 @@ Start from [`examples/config.example.json`](examples/config.example.json). Key f
 | Command | Purpose |
 |---|---|
 | `/model` | Switch AI engine/model for the current room |
-| `/new` / `/reset` | Start a fresh session in the current room |
+| `/new` / `/reset` | Start a fresh session in the current room (shows model, reasoning and remaining quota) |
 | `/compact` | Summarize current context and compress session history |
 | `/claude`, `/gpt`, `/gemini` | Switch this room's AI directly (e.g. `/claude opus`) |
 | `/usage` | Show total token usage and synced provider quotas |
@@ -168,17 +177,6 @@ The test suite runs offline in isolated temporary copies with network syscalls b
 
 ---
 
-## Project Layout
-
-| Folder | Contents |
-|---|---|
-| `relay.py`, `dashboard.py` | Entry points (bot, web dashboard) |
-| `core/` | Bot modules: queue, storage, delivery, guard, quotas, media |
-| `setup_wizard/` | Setup wizard (terminal, desktop, Windows) |
-| `tests/` | Test suites and fixtures, run by `offline.sh` |
-| `examples/` | Sample configuration files |
-| `ops/`, `scripts/` | Service units, restart tools |
-
 ## Repository Layout
 
 | Path | Role |
@@ -191,7 +189,9 @@ The test suite runs offline in isolated temporary copies with network syscalls b
 | `core/adapters.py` / `core/quota_sync.py` / `core/lane_rank.py` | External adapters, non-AI quota sync, failover lane ranking |
 | `core/recovery.py` / `scripts/restart_guard.py` | Post-restart recovery notifications & drain-safe restart worker |
 | `ops/` | Systemd unit template and self-restart / operational scripts |
-| `setup.sh` / `offline.sh` | Interactive installer and seccomp-isolated test runner |
+| `setup_wizard/` | Setup wizard (terminal, desktop window, Windows WSL) |
+| `setup.sh` / `offline.sh` | Manual installer and seccomp-isolated test runner |
+| `tests/` / `examples/` | Test suites and sample configuration |
 | `dashboard.py` | Standalone zero-dependency web dashboard (overview, quotas, rooms, charts, search, logs) |
 
 ---
