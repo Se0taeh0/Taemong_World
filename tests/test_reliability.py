@@ -24,7 +24,7 @@ class Reliability(unittest.TestCase):
         self.assertIsNone(sent.get('reply_to_message_id'))
 
     def test_edit_behind_other_topics(self):
-        original=msg('original',617)
+        original=msg('original',9104)
         r.enqueue([{'update_id':1,'message':original}]+[
             {'update_id':i,'message':msg('other',700+i)} for i in range(2,25)])
         r.enqueue([{'update_id':25,'edited_message':dict(original,text='changed')}])
@@ -116,7 +116,7 @@ class Reliability(unittest.TestCase):
 
     def test_peer_restricted(self):
         with patch.object(r,'peer_name',return_value='peer'),patch.object(r,'route_for',return_value={'engine':'claude'}),patch.object(r,'guest_answer',side_effect=r.RateLimitError()),patch.object(r,'guest_codex_answer',return_value='ok') as guest,patch.object(r,'run_codex') as normal:
-            m=msg('hello',617,33)
+            m=msg('hello',9104,33)
             m['from']['is_bot']=True
             r.original_handle(self.t,m)
             guest.assert_called_once()

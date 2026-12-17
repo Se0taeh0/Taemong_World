@@ -8,7 +8,7 @@ tmp=tempfile.TemporaryDirectory(dir=base)
 root=Path(tmp.name)
 os.environ.clear()
 os.environ.update(HOME=str(root),TMPDIR=str(root),PATH='/usr/bin:/bin',RELAY_DATA=str(root))
-(root/'routes.json').write_bytes((base/'examples/routes.example.json').read_bytes())
+(root/'routes.json').write_bytes((base/'tests/routes.fixture.json').read_bytes())
 import relay as r, store
 import uuid, time, re
 from unittest.mock import Mock

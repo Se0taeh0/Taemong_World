@@ -8,7 +8,7 @@ class Fixes(unittest.TestCase):
     def setUp(self):
         self.t=Telegram()
         self.now=datetime.datetime(2026,1,1,23,59,tzinfo=r.KST)
-        r.CONF['share_rooms']=['-2:10','-2:11','-3:11','-2:4837','-2:6707']
+        r.CONF['share_rooms']=['-2:10','-2:11','-3:11','-2:9101','-2:9102']
         with r.DB:
             for table in ('inbound','runs','usage','kv','versions','shared'):
                 if r.DB.execute('select 1 from sqlite_master where name=?',(table,)).fetchone():
@@ -59,7 +59,7 @@ class Fixes(unittest.TestCase):
             self.send('/common a alphaXYZ','-2:10');self.send('/memory b betaXYZ','-2:10')
             with patch.object(r,'ACCOUNT','B'):self.send('ask','-2:11')
             self.assertIn('alphaXYZ',f.call_args.args[-1]);self.assertNotIn('betaXYZ',f.call_args.args[-1])
-            for room in ('-2:4837','-2:6707','-3:11','-2:15'):
+            for room in ('-2:9101','-2:9102','-3:11','-2:15'):
                 self.send('ask',room);self.assertNotIn('alphaXYZ',str(f.call_args));self.send('/common z forbiddenXYZ',room)
             self.send('/common z forbiddenXYZ','-2:10',2);self.send('ask','-2:11');self.assertNotIn('forbiddenXYZ',str(f.call_args))
     def test_account(self):

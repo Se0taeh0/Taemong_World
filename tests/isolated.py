@@ -40,7 +40,7 @@ def main():
             root = Path(folder)
             for name in ('core', 'setup_wizard', 'tests', 'examples', 'scripts', 'ops'):
                 (root/name).mkdir()
-            for pattern in ('*.py', 'core/*.py', 'setup_wizard/*.py', 'tests/*.py', 'scripts/*.py', 'tests/jobs.fixture.json', 'examples/routes.example.json', 'examples/jobs.example.json'):
+            for pattern in ('*.py', 'core/*.py', 'setup_wizard/*.py', 'tests/*.py', 'scripts/*.py', 'tests/jobs.fixture.json', 'tests/routes.fixture.json', 'examples/jobs.example.json'):
                 for src in base.glob(pattern):
                     if src.resolve() != src:
                         raise PermissionError(src)

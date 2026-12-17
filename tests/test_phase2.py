@@ -20,8 +20,8 @@ class Telegram:
 class Integration(unittest.TestCase):
     def setUp(self):
         self.t=Telegram();r.WAIT=1;r.BOT='relaybot';r.BOT_ID=88
-        r.CONF.update(share_rooms=['-2:'+str(n) for n in [10,11,12,13,14,4837,6707]]+['-3:10','-4:10'],
-            peer_rooms={'-2:617':{'33':'otherbot'}},browser_sites={'site':'https://example.org/login'},limits={})
+        r.CONF.update(share_rooms=['-2:'+str(n) for n in [10,11,12,13,14,9101,9102]]+['-3:10','-4:10'],
+            peer_rooms={'-2:9104':{'33':'otherbot'}},browser_sites={'site':'https://example.org/login'},limits={})
         with r._db_lock,r.DB:
             for tab in ('shared','peers','usage','versions','kv'):r.DB.execute('delete from '+tab)
     def send(self,text,chat=1,tid=0,uid=1,bot=False,mid=11):
@@ -58,7 +58,7 @@ class Integration(unittest.TestCase):
             r.WAIT=0;self.send('/notion '+'a'*32+'|x');f.assert_not_called();self.assertFalse(r.pending)
     def test_no_guest(self):
         with patch.object(a,'api') as f,patch.object(r,'run_claude') as c:
-            self.send('/gmail a@example.org|x|y',-2,2);self.send('/vault site',-4,617,8);self.send('/vault site password=fake')
+            self.send('/gmail a@example.org|x|y',-2,2);self.send('/vault site',-4,9104,8);self.send('/vault site password=fake')
             f.assert_not_called();c.assert_not_called();self.assertNotIn('fake',str(self.t.events))
     def test_vault(self):
         with patch.object(a,'browser',side_effect=RuntimeError('sensitive result')) as f:
@@ -95,13 +95,13 @@ class Integration(unittest.TestCase):
         self.assertFalse(r.clean_assets('x')['skill']);self.assertEqual(r.DB.execute('select count(*) from versions').fetchone()[0],1)
     def test_peers(self):
         with patch.object(r,'guest_answer',return_value='reply @evil') as f,patch.object(r,'run_claude') as owner:
-            for mid,uid,tid,text in [(1,33,617,'x'),(2,34,617,'@relaybot'),(3,33,618,'@relaybot'),(4,33,617,'@relaybot [relay:end]')]:
+            for mid,uid,tid,text in [(1,33,9104,'x'),(2,34,9104,'@relaybot'),(3,33,9105,'@relaybot'),(4,33,9104,'@relaybot [relay:end]')]:
                 self.send(text,-2,tid,uid,True,mid)
             f.assert_not_called()
             for mid in (5,5):
-                self.send('@relaybot',-2,617,33,True,mid)
+                self.send('@relaybot',-2,9104,33,True,mid)
             f.assert_called_once()
-            self.send('@relaybot',-2,617,33,True,6)
+            self.send('@relaybot',-2,9104,33,True,6)
             self.assertEqual(f.call_count,2)
             owner.assert_not_called()
             replies=[kw for method,kw in self.t.events if method=='sendMessage']
@@ -116,7 +116,7 @@ class Integration(unittest.TestCase):
             self.send('/reset',-2,10);self.assertNotIn('uniqueSrc',r.cross('-2:11'))
     def test_scope(self):
         r.cross('-2:10','allowed')
-        for room in ('-2:4837','-2:6707','-2:15','-3:10','-4:10','1:0'):
+        for room in ('-2:9101','-2:9102','-2:15','-3:10','-4:10','1:0'):
             self.assertFalse(r.cross(room,'blocked'))
         self.assertNotIn('blocked',r.cross('-2:11'))
         with patch.object(r,'OWNER','2'):self.assertFalse(r.cross('-2:11'))

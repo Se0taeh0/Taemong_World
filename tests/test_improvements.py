@@ -88,25 +88,25 @@ class Improvements(unittest.TestCase):
         ]
         with patch.dict(r.CONF, choices=choices, failover_model={}), patch.object(r, '_slot_available', side_effect=lambda e, a: a == 'A'):
             # AGY rate-limited -> fails over to Codex (skips exhausted Claude at 0%)
-            nxt = r._next_failover('-2:18273', 'A', 'agy', 'gemini-4-neon-high', {('A', 'agy', 'gemini-4-neon-high')})
+            nxt = r._next_failover('-2:9103', 'A', 'agy', 'gemini-4-neon-high', {('A', 'agy', 'gemini-4-neon-high')})
             self.assertEqual(nxt, ('A', 'codex', 'gpt-5'))
             # Codex rate-limited -> fails over to AGY when Claude is exhausted
             nxt2 = r._next_failover(
-                '-2:18273', 'A', 'codex', 'gpt-5',
+                '-2:9103', 'A', 'codex', 'gpt-5',
                 {('A', 'codex', 'gpt-5')},
             )
             self.assertEqual(nxt2, ('A', 'agy', 'gemini-4-neon-high'))
 
         # In auto mode, AGY RateLimitError automatically fails over to Codex without stopping
         t_auto = Telegram()
-        r.kv_set('model:' + r.scope('-2:18273'), json.dumps({'engine': 'agy', 'model': 'gemini-4-neon-high'}))
-        r.kv_set('mode:' + r.scope('-2:18273'), 'auto')
+        r.kv_set('model:' + r.scope('-2:9103'), json.dumps({'engine': 'agy', 'model': 'gemini-4-neon-high'}))
+        r.kv_set('mode:' + r.scope('-2:9103'), 'auto')
         with patch.object(r, 'ACCOUNT', 'A'), \
              patch.dict(r.CONF, choices=choices, failover_model={'codex': 'gpt-5'}), \
              patch.object(r, '_slot_available', side_effect=lambda e, a: a == 'A'), \
              patch.object(r, 'run_agy', side_effect=r.RateLimitError('agy limit')) as mock_agy, \
              patch.object(r, 'run_codex', return_value='자동 전환 완료') as mock_codex:
-            r.handle(t_auto, msg('계속 고쳐', 18273))
+            r.handle(t_auto, msg('계속 고쳐', 9103))
         mock_agy.assert_called_once()
         mock_codex.assert_called_once()
 
@@ -118,10 +118,10 @@ class Improvements(unittest.TestCase):
             create table kv(k text primary key, v text);
             create table tasks(uid, room, n, mode, state);
             create table inbound(id, state, tries, payload);
-            insert into tasks values(101, '-2:18273:owner-1', 1, 'research', 'running');
+            insert into tasks values(101, '-2:9103:owner-1', 1, 'research', 'running');
             insert into inbound values(101, 'effect', 1, '{"ok":1}');
             insert into kv values('readonly-turn:101', '1');
-            insert into tasks values(102, '-2:18273:owner-1', 2, 'research', 'running');
+            insert into tasks values(102, '-2:9103:owner-1', 2, 'research', 'running');
             insert into inbound values(102, 'effect', 1, '{"ok":1}');
             insert into kv values('readonly-turn:102', '1');
         """)
@@ -133,9 +133,9 @@ class Improvements(unittest.TestCase):
         # Switched to auto mode -> must NOT replay read-only
         db.executescript("""
             delete from inbound; delete from tasks; delete from kv;
-            insert into tasks values(103, '-2:18273:owner-1', 3, 'research', 'running');
+            insert into tasks values(103, '-2:9103:owner-1', 3, 'research', 'running');
             insert into inbound values(103, 'effect', 1, '{"ok":1}');
-            insert into kv values('readonly-turn:103', '1'), ('mode:-2:18273:owner-1', 'auto');
+            insert into kv values('readonly-turn:103', '1'), ('mode:-2:9103:owner-1', 'auto');
         """)
         fake_r.control.event.reset_mock()
         recovery.resume_read_only(fake_r)
@@ -165,7 +165,7 @@ class Improvements(unittest.TestCase):
                               ('token=123개입니다','token=123개입니다'),
                               ('설명 password=fixture 끝','설명 password=[REDACTED] 끝')]:
             with patch.object(r,'process') as process, patch.object(r,'allowed',return_value=True):
-                r.original_handle(self.t,msg(raw,18273))
+                r.original_handle(self.t,msg(raw,9103))
                 self.assertEqual(process.call_args.args[1]['text'],expected)
 
     def test_mp4_upload(self):
@@ -211,22 +211,22 @@ class Improvements(unittest.TestCase):
         self.assertEqual(store.redact('{"ok":true}'), '{"ok":true}')
 
     def test_auto_mode_and_natural_trigger(self):
-        priv = lambda text: dict(msg(text, 18273), chat={'id': -2, 'type': 'supergroup'})
+        priv = lambda text: dict(msg(text, 9103), chat={'id': -2, 'type': 'supergroup'})
         r.handle(self.t, priv('/mode 자율'))
-        self.assertEqual(r.control.mode('-2:18273'), 'auto')
-        self.assertEqual(r._native_access('-2:18273', {}), 'develop')
+        self.assertEqual(r.control.mode('-2:9103'), 'auto')
+        self.assertEqual(r._native_access('-2:9103', {}), 'develop')
         self.assertEqual(r._native_access(f'{r.LIB}:326', {}), 'research')
         self.assertEqual(r._native_access(f'{r.LIB}:326', {'ephemeral_guest': True}), 'web')
         with patch.dict(r.CONF, reply_style='반말·두괄식 1/3 요약, 원본 링크 유지'):
-            sn_auto = r.system_note(-2, 18273, {'engine': 'agy', 'model': 'gemini-4-neon-high', 'name': 't'}, room_mode='auto')
+            sn_auto = r.system_note(-2, 9103, {'engine': 'agy', 'model': 'gemini-4-neon-high', 'name': 't'}, room_mode='auto')
             self.assertIn('[자율실행모드]', sn_auto)
             self.assertIn('1/3', sn_auto)
             self.assertIn('원본 링크', sn_auto)
-        sn_default = r.system_note(-2, 18273, {'engine': 'agy', 'model': 'gemini-4-neon-high', 'name': 't'}, room_mode='research')
+        sn_default = r.system_note(-2, 9103, {'engine': 'agy', 'model': 'gemini-4-neon-high', 'name': 't'}, room_mode='research')
         self.assertIn('[답변형식]', sn_default)
         self.assertNotIn('1/3', sn_default)
         self.assertNotIn('사용자가 다음에 해야', sn_default)
-        sn_trig = r.system_note(-2, 18273, {'engine': 'agy', 'model': 'gemini-4-neon-high', 'name': 't'}, room_mode='research', auto_exec=True)
+        sn_trig = r.system_note(-2, 9103, {'engine': 'agy', 'model': 'gemini-4-neon-high', 'name': 't'}, room_mode='research', auto_exec=True)
         self.assertIn('[자율실행모드]', sn_trig)
         sn_lib = r.system_note(int(r.LIB), 326, {'engine': 'agy', 'model': 'gemini-4-neon-high', 'name': 'lib'}, room_mode='auto', auto_exec=True)
         self.assertNotIn('[자율실행모드]', sn_lib)
@@ -301,20 +301,20 @@ class Improvements(unittest.TestCase):
     def test_packets_group_aggregates_rooms_and_filters_system_noise(self):
         now = time.time()
         k1 = r.scope('-2:6')
-        k2 = r.scope('-2:18273')
+        k2 = r.scope('-2:9103')
         with store.connect(r.DATA) as db:
             store.insert(db, k1, 'user', '오늘 과제 정리해줘', now, 'g1')
             store.insert(db, k1, 'user', '[Cron delivery: 하루 정리 보고] failed', now + 1, 'g2')
             store.insert(db, k2, 'user', '독립에이전트 버그 수정', now + 2, 'g3')
-            store.insert(db, k2, 'user', '[태호 서] [ASYNC DELEGATION BATCH COMPLETE — deleg_1] done', now + 3, 'g4')
+            store.insert(db, k2, 'user', '[Owner] [ASYNC DELEGATION BATCH COMPLETE — deleg_1] done', now + 3, 'g4')
         joined = '\n'.join(store.packets_group(r.DATA, k1, now - 60, now + 60))
         self.assertIn('T:6', joined)
-        self.assertIn('T:18273', joined)
+        self.assertIn('T:9103', joined)
         self.assertIn('오늘 과제 정리해줘', joined)
         self.assertIn('독립에이전트 버그 수정', joined)
         self.assertNotIn('Cron delivery', joined)
         self.assertNotIn('ASYNC DELEGATION', joined)
-        h = r.history('-2:18273')
+        h = r.history('-2:9103')
         self.assertIn('독립에이전트 버그 수정', h)
         self.assertNotIn('ASYNC DELEGATION', h)
 
@@ -463,7 +463,7 @@ class Improvements(unittest.TestCase):
              patch.object(mc.shutil, 'which', return_value='/usr/bin/agy'), \
              patch.object(mc.subprocess, 'run', return_value=Mock(returncode=0, stdout=agy_stdout, stderr='')):
             # Step 1: /model opens 3 provider buttons (Claude, Gemini, Codex)
-            r.handle(self.t, msg('/model@REal_Taemong_bot', 301))
+            r.handle(self.t, msg('/model@TEst_Relay_bot', 301))
             prov_kb = [kw for m, kw in self.t.events if m == 'sendMessage' and 'reply_markup' in kw][-1]['reply_markup']['inline_keyboard'][0]
             self.assertEqual(len(prov_kb), 3)
             self.assertIn('Claude', prov_kb[0]['text'])
@@ -613,7 +613,7 @@ class Improvements(unittest.TestCase):
             room = '-2:901'
             self.assertEqual(r._task_token_limit(room, {}), 0)
             self.assertEqual(r._task_token_limit(room, {'max_task_tokens': 50}), 0)
-            self.assertEqual(r._task_token_limit('-2:18273', {}), 1500000)
+            self.assertEqual(r._task_token_limit('-2:9103', {}), 1500000)
             self.assertEqual(r._task_token_limit('-2:903', {'max_task_tokens': 50}), 50)
 
     def test_r1_2_token_limit_reply_delivery_and_agy_delta_usage(self):

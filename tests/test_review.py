@@ -1009,7 +1009,7 @@ class Review(unittest.TestCase):
 
     def test_antigravity_cross_handoff_isolation_and_over_1h_search(self):
         rooms=['-2:441','-2:442','-2:443']
-        with patch.dict(r.CONF,share_rooms=rooms+['-2:4837']):
+        with patch.dict(r.CONF,share_rooms=rooms+['-2:9101']):
             r.kv_set('model:'+r.scope('-2:441'),json.dumps({'engine':'codex','model':'gpt-5'}))
             r.handle(self.t,msg('/mode 개발',441))
             with patch.object(r,'confirm',return_value=True),patch.object(r,'run_codex',side_effect=[
@@ -1018,7 +1018,7 @@ class Review(unittest.TestCase):
                 '결정: 워커 분리\n미완: 구문 오류 수정',
             ]):
                 r.handle(self.t,msg('테스트 작성해줘',441))
-            r.record_shared_work('-2:4837',{'engine':'claude','model':'sonnet'},'제외방','EXCLUDE_MARKER_XYZ')
+            r.record_shared_work('-2:9101',{'engine':'claude','model':'sonnet'},'제외방','EXCLUDE_MARKER_XYZ')
             seen_prompts=[]
             def claude_cont(room,prompt,route,note):
                 seen_prompts.append(prompt);return '이어서 확인완료'
@@ -1196,9 +1196,9 @@ class Review(unittest.TestCase):
             self.assertEqual(r.run_agy('-2:458','안녕',rt,'N'),'스트림응답')
             self.assertEqual(rt.get('_result'),'00000000-0000-0000-0000-000000000088')
         r.BOT='relaybot';r.BOT_ID=88
-        with patch.dict(r.CONF,peer_rooms={'-2:617':{'33':'otherbot'}},default={'engine':'agy','model':'gemini-4-neon-high'}), \
+        with patch.dict(r.CONF,peer_rooms={'-2:9104':{'33':'otherbot'}},default={'engine':'agy','model':'gemini-4-neon-high'}), \
              patch.object(r,'guest_answer') as ga,patch.object(r,'run_codex') as rx,patch.object(r,'run_agy',return_value='agy피어응답') as ra:
-            r.original_handle(self.t,{'message_id':99,'chat':{'id':-2,'type':'supergroup'},'is_topic_message':True,'message_thread_id':617,
+            r.original_handle(self.t,{'message_id':99,'chat':{'id':-2,'type':'supergroup'},'is_topic_message':True,'message_thread_id':9104,
                                       'from':{'id':33,'is_bot':True,'username':'otherbot'},'text':'@relaybot 도움'})
         ga.assert_not_called();rx.assert_not_called();ra.assert_called_once()
 
@@ -1262,7 +1262,7 @@ class Review(unittest.TestCase):
             return subprocess.CompletedProcess(cmd,0,real_events,'')
         rt={'model':'gemini-4-neon-high','_lane':('x','g')}
         with patch.object(r.control,'run',side_effect=fake_run):
-            out=r.run_agy('-2:18273','ping',rt,'NOTE')
+            out=r.run_agy('-2:9103','ping',rt,'NOTE')
         self.assertEqual(out,'PONG')
         self.assertEqual(rt['_result'],'24cae6fa-49c3-435f-96ad-58117a885952')
         self.assertNotIn('-p',cmds[0])
@@ -1274,7 +1274,7 @@ class Review(unittest.TestCase):
         denied_ev=json.dumps({'event':'result','result':{'conversation_id':'5e5424bb-3738-4509-a8b4-bcb8ac23eea1','status':'SUCCESS','response':'','denied_actions':[{'action':'command','display_name':'Bash'}]}})
         rt2={'model':'gemini-4-neon-high','_lane':('x','g')}
         with patch.object(r.control,'run',return_value=subprocess.CompletedProcess([],0,denied_ev,'auto-denied')):
-            out2=r.run_agy('-2:18273','bash?',rt2,'NOTE')
+            out2=r.run_agy('-2:9103','bash?',rt2,'NOTE')
         self.assertIn('자동 차단',out2);self.assertIn('Bash',out2)
         self.assertEqual(rt2['_result'],'5e5424bb-3738-4509-a8b4-bcb8ac23eea1')
         ok_ev=json.dumps({'event':'result','result':{'conversation_id':'5e5424bb-3738-4509-a8b4-bcb8ac23eea1','status':'SUCCESS','response':'해금완료'}})
@@ -1282,13 +1282,13 @@ class Review(unittest.TestCase):
         def cap_run(cmd,**kw):
             seen_cmds.append(cmd)
             return subprocess.CompletedProcess(cmd,0,ok_ev,'')
-        r.kv_set('mode:'+r.scope('-2:18273'),'develop')
+        r.kv_set('mode:'+r.scope('-2:9103'),'develop')
         with patch.dict(r.CONF,agy_skip_permissions=True,effort='low'),patch.object(r.control,'run',side_effect=cap_run):
-            sn=r.system_note(-2,18273,{'engine':'agy','model':'gemini-4-neon-high','name':'t'},room_mode='develop')
+            sn=r.system_note(-2,9103,{'engine':'agy','model':'gemini-4-neon-high','name':'t'},room_mode='develop')
             self.assertNotIn('run_command(Bash)',sn);self.assertNotIn(':list,',sn)
-            self.assertEqual(r.run_agy('-2:18273','실행',{'model':'gemini-4-neon-high'},'N'),'해금완료')
+            self.assertEqual(r.run_agy('-2:9103','실행',{'model':'gemini-4-neon-high'},'N'),'해금완료')
             r.run_agy('-4:10','손님',{'model':'gemini-4-neon-high'},'N')
-            r.run_agy('-2:18273','예약',{'model':'gemini-4-neon-high','scheduled':True},'N')
+            r.run_agy('-2:9103','예약',{'model':'gemini-4-neon-high','scheduled':True},'N')
         self.assertIn('--dangerously-skip-permissions',seen_cmds[0])
         self.assertNotIn('--effort',seen_cmds[0])
         self.assertNotIn('--sandbox',seen_cmds[0])
@@ -1350,8 +1350,8 @@ class Review(unittest.TestCase):
         self.assertEqual(len(rimgs),1);self.assertEqual(rimgs[0].suffix,'.webp')
 
     def test_detached_self_restart_command_and_boot_notify(self):
-        sn=r.system_note(-2,18273,{'engine':'codex','model':'gpt-6.3-astra','name':'t'},room_mode='research')
-        self.assertIn('self_restart.sh -2:18273',sn)
+        sn=r.system_note(-2,9103,{'engine':'codex','model':'gpt-6.3-astra','name':'t'},room_mode='research')
+        self.assertIn('self_restart.sh -2:9103',sn)
         with patch.object(r.subprocess,'Popen') as pop:
             r.handle(self.t,msg('/restart',462))
         pop.assert_called_once()
@@ -1438,10 +1438,10 @@ class Review(unittest.TestCase):
         self.assertTrue(any('손님 코덱스 답변' in s and 'MEDIA:' not in s for s in sent))
 
         # 2. /model callback selecting an agy model triggers immediate background prewarm
-        r.pending['a'*32]={'chat':-2,'tid':18273,'mid':99,'until':r.time.monotonic()+60,
+        r.pending['a'*32]={'chat':-2,'tid':9103,'mid':99,'until':r.time.monotonic()+60,
                            'choices':[{'engine':'agy','model':'gemini-4-neon-high'}]}
         cbq={'id':'cb1','from':{'id':1,'is_bot':False},'data':'m0'+'a'*32,
-             'message':{'chat':{'id':-2},'message_id':99,'message_thread_id':18273}}
+             'message':{'chat':{'id':-2},'message_id':99,'message_thread_id':9103}}
         with patch.dict(r.CONF,agy_warm_pool=True),patch.object(r,'_agy_prewarm_async') as pw:
             r.callback(t,cbq)
         pw.assert_called_once()
@@ -1546,7 +1546,7 @@ class Review(unittest.TestCase):
         # 4. Unrestricted AGY still receives configured external tools in system_note
         with patch.dict(r.CONF,agy_skip_permissions=True,allow_external=True,ssh_hosts={'pc':{'host':'10.0.0.1','user':'u'}}), \
              patch.dict(os.environ,{'NOTION_TOKEN':'tok','GMAIL_ACCESS_TOKEN':'gtok'}):
-            sn=r.system_note(-2,18273,{'engine':'agy','model':'gemini-4-neon-high','name':'t'},room_mode='develop')
+            sn=r.system_note(-2,9103,{'engine':'agy','model':'gemini-4-neon-high','name':'t'},room_mode='develop')
         self.assertNotIn(':list,',sn)
         self.assertIn('pc_copy',sn);self.assertIn('notion_create',sn);self.assertIn('gmail_search',sn)
         self.assertIn('자체 도구로 직접 실행',sn)
@@ -1710,7 +1710,7 @@ class Review(unittest.TestCase):
 
         # 8. Safety guardrail note for unrestricted AGY & destructive bash block in guard.py
         with patch.dict(r.CONF,agy_skip_permissions=True):
-            sn=r.system_note(-2,18273,{'engine':'agy','model':'gemini-4-neon-high','name':'t'},room_mode='develop')
+            sn=r.system_note(-2,9103,{'engine':'agy','model':'gemini-4-neon-high','name':'t'},room_mode='develop')
         self.assertIn('[안전규칙]',sn)
         p_bad=cli('core/guard.py',str(root/'missing'),'-2:483',stdin=json.dumps({'tool_name':'Bash','tool_input':{'command':'rm -rf /'}}))
         self.assertIn('deny',p_bad.stdout)
@@ -2133,9 +2133,9 @@ class Review(unittest.TestCase):
         self.assertNotIsInstance(ctx_cx.exception,r.AuthError)
 
         # 13. Private owner system_note includes reply style, shared room excludes it
-        sn_priv=r.system_note(-2,18273,{'engine':'agy','model':'gemini-4-neon-high','name':'t'},room_mode='research')
+        sn_priv=r.system_note(-2,9103,{'engine':'agy','model':'gemini-4-neon-high','name':'t'},room_mode='research')
         self.assertIn('[답변형식]',sn_priv)
-        sn_chat=r.system_note(-2,18273,{'engine':'claude','model':'sonnet','name':'t'},room_mode='chat')
+        sn_chat=r.system_note(-2,9103,{'engine':'claude','model':'sonnet','name':'t'},room_mode='chat')
         self.assertIn('[답변형식]',sn_chat)
         sn_shared=r.system_note(int(r.LIB),326,{'engine':'agy','model':'gemini-4-neon-high','name':'lib'},room_mode='research')
         self.assertNotIn('[답변형식]',sn_shared)
