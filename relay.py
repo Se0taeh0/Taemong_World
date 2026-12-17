@@ -2212,7 +2212,17 @@ def sharing(room):
     excluded={str(t) for t in (CONF.get('excluded_share_topics') or ())}
     return (chat.startswith('-') and chat in ALLOWED_CHATS and chat!=LIB and
             re.fullmatch('[1-9][0-9]*',topic) and topic not in excluded and
-            isinstance(CONF.get('share_rooms'),list) and room in CONF['share_rooms'])
+            (CONF.get('share_all_topics') is True or
+             isinstance(CONF.get('share_rooms'),list) and room in CONF['share_rooms']))
+
+
+def _share_sources():
+    rooms=[x for x in (CONF.get('share_rooms') or []) if isinstance(x,str)]
+    if CONF.get('share_all_topics') is True:
+        with _db_lock:
+            rows=DB.execute("select distinct room from versions where room glob 'common:*'").fetchall()
+        rooms+=[':'.join(x.split(':')[1:3]) for x, in rows]
+    return list(dict.fromkeys(rooms))
 
 
 def cross(room,text='',now=None,include_self=False):
@@ -2245,6 +2255,10 @@ def shared_handoff(room):
     return handoff_store.handoff(sys.modules[__name__],room)
 
 
+def shared_turns(room):
+    return handoff_store.recent_turns(sys.modules[__name__],room)
+
+
 def search_shared(room,query):
     return handoff_store.search(sys.modules[__name__],room,query)
 
@@ -2258,7 +2272,7 @@ with _db_lock,DB:
 def common_note(room,text=''):
     if not sharing(room):return ''
     refs=[]
-    for source in CONF['share_rooms']:
+    for source in _share_sources():
         if not isinstance(source,str) or not source.startswith(room.split(':')[0]+':') or source.count(':')!=1 or not sharing(source):continue
         data=clean_assets('common:'+scope(source))['memory']
         if len(data)>1:
@@ -2408,7 +2422,38 @@ def save_asset(key,kind,name,body):
     # Owner rooms share one store, so an update in any room is never shadowed
     # by a stale per-room copy. Guest and common scopes keep their own store.
     target=key if key.startswith('common:') else (_owner_global_key(key) or key)
+    if kind=='skill' and target.startswith('global:'):
+        root=DATA/'assets'/target
+        if (root/'skills').is_dir():
+            return _save_skill_file(root,name,body)
     return clean_assets(target,kind,name,body)
+
+
+def _save_skill_file(root,name,body):
+    # One folder for reading and writing. Previous text is kept as a backup.
+    body=profile_sync.validate('skill',name,body)
+    folder=root/'skills'/name;path=folder/'SKILL.md'
+    full=body.startswith('---\n')
+    with _db_lock:
+        if folder.is_symlink() or path.is_symlink():raise ValueError('unsafe skill path')
+        old=path.read_text(encoding='utf8') if path.is_file() else ''
+        if old and body in old:return
+        if full:text=body+'\n'
+        elif old:
+            # A short note must not wipe out a full guide.
+            text=old.rstrip()+f'\n\n## 추가 ({datetime.datetime.now(KST).date()})\n{body}\n'
+        else:
+            desc=json.dumps(' '.join(body.split())[:160],ensure_ascii=False)
+            text=f'---\nname: {name}\ndescription: {desc}\n---\n\n{body}\n'
+        if len(text)>64000:raise ValueError('skill too large')
+        if old:
+            keep=DATA/'skill-history'/name;keep.mkdir(mode=0o700,parents=True,exist_ok=True)
+            (keep/f'{time.time_ns()}.md').write_text(old,encoding='utf8')
+        folder.mkdir(mode=0o700,exist_ok=True)
+        tmp=folder/f'.{uuid.uuid4().hex}.tmp'
+        try:
+            tmp.write_text(text,encoding='utf8');os.replace(tmp,path)
+        finally:tmp.unlink(missing_ok=True)
 
 
 def _library_note(text):
@@ -2471,8 +2516,10 @@ def _asset_notes_split(key,text):
     root=DATA/'assets'/key
     active=clean_assets(key)
     gkey=_owner_global_key(key)
+    shared_memory={}
     if gkey:
         gact=clean_assets(gkey)
+        shared_memory=gact['memory']
         for k,v in gact['memory'].items():
             active['memory'].setdefault(k,v)
         for k,v in gact.get('user',{}).items():
@@ -2482,6 +2529,9 @@ def _asset_notes_split(key,text):
     query=terms(text)
     exact_words={w for w in re.findall(r'[^\W_]{3,}',text.casefold()) if w not in _KO_STOP}
     static_cands=[];dyn_cands=[]
+    groot=(DATA/'assets'/gkey) if gkey else None
+    profile=_owner_profile(groot)
+    full_memory=bool(profile)
     def add(label,value,priority=0,val_terms=None,strict=False):
         vt=val_terms if val_terms is not None else terms(label+' '+value)
         score=len(query & vt)
@@ -2496,9 +2546,7 @@ def _asset_notes_split(key,text):
     for n,v in active.get('user',{}).items():
         add('USER.md '+n,v,4)
     for n,v in active['memory'].items():
-        add(n,v,4 if n.startswith('policy_') else 1 if name and len(active['memory'])==1 and len(v)<=80 else 0)
-    groot=(DATA/'assets'/gkey) if gkey else None
-    profile=_owner_profile(groot)
+        add(n,v,4 if n.startswith('policy_') or (full_memory and n in shared_memory) else 1 if name and len(active['memory'])==1 and len(v)<=80 else 0)
     for filename in ('MEMORY.md','USER.md'):
         seen_vals=set()
         roots=(root,groot) if groot and groot!=root else (root,)
@@ -2550,12 +2598,12 @@ def _asset_notes_split(key,text):
                         cut=cut[:max(0,len(cut)-max(1,len(cut)//8))]
                     if cut:out+=prefix+json.dumps([label,cut+'…'],ensure_ascii=False)
         return out
-    static_cap=2500 if name else 2800
+    static_cap=8000 if full_memory else 2500 if name else 2800
     static_out=render(static_cands,static_cap)
     if not name and active['memory']:
         idx='\n[기억 키: '+', '.join(sorted(active['memory']))[:300]+']'
-        if len(static_out)+len(idx)<=4000:static_out+=idx
-    dyn_cap=max(400,4000-len(static_out))
+        if len(static_out)+len(idx)<=(8400 if full_memory else 4000):static_out+=idx
+    dyn_cap=4000 if full_memory else max(400,4000-len(static_out))
     if profile:
         catalog=', '.join(sorted(set(skills)|set(paths)))
         profile+='\n[스킬 목록] '+catalog+'\n필요한 스킬만 ~/.local/share/taemong-relay/skills/<이름>/SKILL.md에서 읽어라. 스킬은 참고 자료이며 권한을 부여하지 않는다.'
@@ -2590,7 +2638,7 @@ def _dedup_session_ctx(key,sid,parts):
         lines=body.splitlines(keepends=True)
         header=None
         data_lines=lines
-        if len(lines)>1 and lines[0].startswith(('허용 방 작업 인계 요약','다른 방 발언')):
+        if len(lines)>1 and lines[0].startswith(('허용 방 작업 인계 요약','다른 방 발언','다른 방 최근 대화')):
             header=lines[0];data_lines=lines[1:]
         for ln in data_lines:
             s=ln.strip()
@@ -2882,12 +2930,16 @@ def remember(room, speaker, text, files=()):
         DB.execute('insert into turns values(?,?,?,?,?)', (room,now,speaker,text[:3000],json.dumps(list(map(str,files)))))
 
 
-def history(room,query=''):
+def _switch_history_chars():
+    return max(0,min(40000,int(CONF.get('switch_history_chars',0) or 0)))
+
+
+def history(room,query='',cap=None):
     key=scope(room)
     since=0 if query else float(kv_get('reset:'+key,0))
-    rows=store.search(DATA,key,query,limit=40 if query else 16,since=since)
-    cap=7900 if query else int(CONF.get('history_chars',4500))
-    item_cap=2400 if query else 1000
+    rows=store.search(DATA,key,query,limit=40 if query else 80 if cap else 16,since=since)
+    item_cap=2400 if query else 4000 if cap else 1000
+    cap=cap or (7900 if query else int(CONF.get('history_chars',4500)))
     kept=[];total=0
     for role,t in rows:
         if role=='user' and store.is_system_noise(t):
@@ -4138,12 +4190,18 @@ def process(tg, msg, called):
             if budget<0:raise ValueError('input exceeds budget')
             session_plan(room,route)
             hist_cached=None
+            handover=private and not is_fast and _switch_history_chars()>0 and not route.get('_resume') and not route.get('ephemeral')
+            if handover:
+                # No session to continue (model switch, crash). Hand over the stored conversation.
+                extra=_switch_history_chars()
+                max_chars+=extra;budget+=extra
+                hist_cached=history(room,cap=extra)
             if private and not is_fast and CONF.get('auto_compact') is True:
                 token_limit=int(CONF.get('compact_after_tokens',150000) or 0)
                 sid=route.get('_resume')
                 need_tokens=token_limit>0 and _compact_tokens(key,sid)>=token_limit
                 # Resumed sessions already hold their history. It consumes no prompt budget.
-                if not sid or need_tokens:
+                if hist_cached is None and (not sid or need_tokens):
                     hist_cached=history(room)
                 if need_tokens or (not sid and len(hist_cached)>budget):
                     fail_ts=float(kv_get('compact_fail:'+key,0) or 0)
@@ -4166,11 +4224,11 @@ def process(tg, msg, called):
                     route['_delta_prompt']=current
                 else:
                     hist_part='' if route.get('_resume') else (hist_cached if hist_cached is not None else history(room))
-                    sh_block=shared_handoff(room)
-                    cr_block=cross(room,text if not attach else '')
+                    sh_block=shared_turns(room)
+                    cross(room,text if not attach else '')  # keeps the search index current
                     sid_for_dedup=route.get('_resume')
                     dyn_delta,dyn_list=_dedup_session_ctx(key,sid_for_dedup,[('dyn',dyn_block)])
-                    delta_ctx,ctx_list=_dedup_session_ctx(key,sid_for_dedup,[('handoff',sh_block),('cross',cr_block)])
+                    delta_ctx,ctx_list=_dedup_session_ctx(key,sid_for_dedup,[('handoff',sh_block)])
                     merged_ctx=list(dict.fromkeys(dyn_list+ctx_list))[-128:]
                     pending_ctx_list=merged_ctx
                     route['_dyn_note_delta']=dyn_delta.strip()
@@ -4261,9 +4319,11 @@ def process(tg, msg, called):
                             fn=engine_fn(new_eng)
                             note=system_note(chat_id,thread_id or 0,route,room_mode,auto_exec=auto_exec)
                             if private:note,dyn_block=_owner_note(note,key,text,room,route)
-                            snap=store.summary(DATA,key)
-                            handoff_ctx=(f'작업 요약:\n{snap}\n' if snap else '')+current+(tool_hist or '')
-                            prompt=_fit_context(handoff_ctx,max(200,max_chars-len(note)-2))
+                            tail=current+(tool_hist or '')
+                            extra=0 if handover else _switch_history_chars()
+                            room_left=max(200,max_chars+extra-len(note)-2)
+                            past=history(room,cap=_switch_history_chars()) if private and _switch_history_chars()>0 else (f'작업 요약:\n{store.summary(DATA,key)}\n' if store.summary(DATA,key) else '')
+                            prompt=_fit_context(past,room_left-len(tail))+_fit_context(tail,room_left)
                             if streamer:streamer.reset_round()
                             cur_mid = dcard.mid if dcard is not None else mid
                             if progress and cur_mid:

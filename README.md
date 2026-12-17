@@ -125,7 +125,10 @@ Start from [`examples/config.example.json`](examples/config.example.json). Key f
 | `default` | Default engine & model (`{"engine": "claude", "model": "sonnet"}`) |
 | `choices` | Engines/models selectable via `/model` |
 | `rooms` | Optional per-topic model overrides and display names |
-| `share_rooms` | Rooms allowed to share cross-room handoff summaries (`["<chat_id>:<topic_id>"]`) |
+| `share_all_topics` | `true` shares recent questions and answers between all of the owner's group topics, new ones included (guest rooms never) |
+| `share_rooms` | Rooms to share when `share_all_topics` is off (`["<chat_id>:<topic_id>"]`) |
+| `excluded_share_topics` | Topic IDs that never share (`["<topic_id>"]`) |
+| `switch_history_chars` | Conversation passed on when the model changes, in characters (max 40000, `0` disables) |
 | `reply_style` | Optional custom reply tone/formatting instruction for private rooms |
 | `auto_compact` / `compact_after_turns` | Automatically summarize & reset sessions after N turns |
 | `allow_external` | Enable optional Gmail / Notion / Browser / SSH adapters |

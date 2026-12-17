@@ -306,7 +306,10 @@ class DashboardData:
                     'topic': topic,
                     'label': self.room_label(scope_key, routes),
                     'is_guest': bool(guest_chat and chat == guest_chat),
-                    'shared': base_room in share_set,
+                    'shared': base_room in share_set or bool(
+                        routes.get('share_all_topics') is True and chat in allowed_chats and chat != guest_chat
+                        and topic.isdigit() and topic != '0'
+                        and topic not in {str(t) for t in (routes.get('excluded_share_topics') or ())}),
                     'engine': cfg_entry.get('engine') or default_route.get('engine') or '',
                     'model': cfg_entry.get('model') or default_route.get('model') or '',
                     'mode': str(routes.get('default_mode') or 'research'),

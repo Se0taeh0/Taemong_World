@@ -110,10 +110,10 @@ class Integration(unittest.TestCase):
                 self.assertTrue(item['text'].startswith('@otherbot '))
                 self.assertNotIn('@evil',item['text'])
     def test_share(self):
-        with patch.object(r,'run_claude',return_value='not-forwarded') as f:
+        with patch.object(r,'run_claude',return_value='forwarded') as f:
             self.send('uniqueSrc',-2,10);self.send('dest',-2,11)
-            self.assertIn('uniqueSrc',f.call_args.args[1]);self.assertNotIn('not-forwarded',f.call_args.args[1])
-            self.send('/reset',-2,10);self.assertNotIn('uniqueSrc',r.cross('-2:11'))
+            self.assertIn('uniqueSrc',f.call_args.args[1]);self.assertIn('forwarded',f.call_args.args[1])
+            self.send('/reset',-2,10);self.assertNotIn('uniqueSrc',r.cross('-2:11')+r.shared_turns('-2:11'))
     def test_scope(self):
         r.cross('-2:10','allowed')
         for room in ('-2:9101','-2:9102','-2:15','-3:10','-4:10','1:0'):

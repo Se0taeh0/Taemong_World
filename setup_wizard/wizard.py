@@ -148,6 +148,7 @@ def first_setup(data, path):
                 return False
             config = dict(wizard_version=1, owner_id=owner, allowed_chats=[], guest_chat=0,
                           default=selected, choices=choices,
+                          share_all_topics=True, switch_history_chars=24000,
                           share_rooms=[], peer_rooms={}, browser_sites={}, limits={}, job_rooms={})
             publish(data, {"routes.json": serialize(config), "relay.env": environment(token)})
             return True

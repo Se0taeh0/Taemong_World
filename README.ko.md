@@ -125,7 +125,10 @@ DASHBOARD_TOKEN=my-secret python3 dashboard.py --port 8787 --allow-control
 | `default` | 기본 엔진·모델 (`{"engine": "claude", "model": "sonnet"}`) |
 | `choices` | `/model` 명령으로 선택 가능한 엔진·모델 목록 |
 | `rooms` | 토픽별 개별 모델 지정 및 방 이름 설정 |
-| `share_rooms` | 방 간 작업 인계 요약을 공유할 방 목록 (`["<chat_id>:<topic_id>"]`) |
+| `share_all_topics` | `true`면 새로 만든 방까지 소유자 그룹의 모든 주제방이 최근 질문과 답을 공유 (손님방 제외) |
+| `share_rooms` | `share_all_topics`를 끈 경우 공유할 방 목록 (`["<chat_id>:<topic_id>"]`) |
+| `excluded_share_topics` | 공유에서 뺄 주제방 번호 (`["<topic_id>"]`) |
+| `switch_history_chars` | 모델을 바꿀 때 넘길 대화 글자 수 (최대 40000, `0`이면 끔) |
 | `reply_style` | 개인방 답변 말투·형식 커스텀 지침 (선택) |
 | `auto_compact` / `compact_after_turns` | 일정 턴 수마다 자동 요약 및 세션 압축 |
 | `allow_external` | Gmail · Notion · 브라우저 · SSH 어댑터 활성화 여부 |
