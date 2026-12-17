@@ -1,6 +1,14 @@
 import json, re, sqlite3, threading, time, uuid
 from contextlib import closing
 from pathlib import Path
+# A reference to a secret is not the secret: $API_KEY, ${API_KEY}, $(command ...),
+# an empty quoted string, or a variable named like its field (api_key, token).
+_REFERENCE = (
+    r'(?-i:["\x27]?(?:[Tt]oken[ \t]+)?(?:\$[A-Z][A-Z0-9_]{2,}|\$\{[A-Z][A-Z0-9_]{2,}(?::-)?\})["\x27]*(?=[\s,;)}\]`]|$)|'
+    r'["\x27]?<[a-z][a-z _-]{1,40}>["\x27]*(?=[\s,;)]|$)|'
+    r'["\x27]?\$\([a-z]+[ \t]|["\x27][ \t]+(?=[~/"\x27$])|"[ \t]*"|\x27[ \t]*\x27|-\}|'
+    r'(?:[a-z]+_)*(?:api_key|token|password|secret)(?=[,)}]|\s*$))'
+)
 # File, command and persistence checks have no conversational exemptions.
 SECRET_RE = re.compile(
     # Hermes e72a1d54: distinguish explicit headers from Bearer in prose.
@@ -8,7 +16,7 @@ SECRET_RE = re.compile(
     r'authorization["\x27]?\s*[:=]\s*(?:(?:bearer|basic)\s+)?+|'
     r'(?<![a-z0-9_])bearer\s+(?=[a-z0-9._~+/-]{20,})|'
     r'(?:password|passwd|비밀번호|(?:api|private)[_-]?key|token|secret)\s*["\x27]?\s*[:=：]\s*'
-    r')(?!(?:["\x27])?\[REDACTED\](?:["\x27])?(?:\s|[,}\]]|$))'
+    r')(?!(?:["\x27])?\[REDACTED\](?:["\x27])?(?:\s|[,}\]]|$))(?!' + _REFERENCE + r')'
     r'(?:digest[ \t]+[^\r\n]+|"(?:\\.|[^"\\\n])*"|\x27(?:\\.|[^\x27\\\n])*\x27|["\x27][^\r\n]*|\S+)|'
     r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:\r?\n[A-Za-z0-9+/=]{8,})+|\s*\S*))|'
     r'(?i:\bsk-[\w-]{16,})|'
@@ -193,7 +201,8 @@ def asset(root,rel):
         raise ValueError('missing or unsafe asset')
     text=path.read_text(encoding='utf8')
     text=redact(text)
-    if '.hermes/' in text or len(text)>64000:
+    # Skills are guides and may name Hermes files. Memory must not.
+    if ('.hermes/' in text and not str(rel).startswith('skills/')) or len(text)>64000:
         raise ValueError('review asset first')
     return text
 

@@ -25,7 +25,7 @@ def validate(kind, name, body):
         raise ValueError('invalid profile key')
     value = redact(body).strip()
     if (not value or len(value) > (16000 if kind == 'skill' else 1800)
-            or '.hermes/' in value or '\0' in value or _ENTRY.search(value)
+            or (kind != 'skill' and '.hermes/' in value) or '\0' in value or _ENTRY.search(value)
             or _PRIVATE.search(value)):
         raise ValueError('invalid profile value')
     return value
