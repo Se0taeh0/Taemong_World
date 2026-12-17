@@ -170,4 +170,4 @@ if __name__ == '__main__':
         permitted = False
     if not permitted:
         print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',
-              'permissionDecision': 'deny', 'permissionDecisionReason': 'Relay approval denied or unavailable. Do not retry.'}}))
+              'permissionDecision': 'deny', 'permissionDecisionReason': 'Taemong World approval denied or unavailable. Do not retry.'}}))

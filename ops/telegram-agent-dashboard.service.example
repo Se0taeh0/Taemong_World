@@ -1,5 +1,5 @@
 [Unit]
-Description=Telegram Agent Relay Web Dashboard
+Description=Taemong World Web Dashboard
 After=network-online.target telegram-agent-relay.service
 
 [Service]

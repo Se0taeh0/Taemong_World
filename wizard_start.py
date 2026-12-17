@@ -71,7 +71,7 @@ def _unit(root):
         raise ValueError("경로에 제어 문자가 있어서 자동 실행을 설정할 수 없어.")
     path = path.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
     return f"""[Unit]
-Description=Taemong Relay
+Description=Taemong World
 StartLimitIntervalSec=60
 StartLimitBurst=3
 

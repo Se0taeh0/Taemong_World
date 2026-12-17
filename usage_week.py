@@ -148,7 +148,7 @@ def render(db, today, *, finalize=False):
     if today < stop:
         return (heading+'\n'+reference+f'\n측정 중 · {n:,}건 · '+(f'요청당 {tokens/n:,.0f} 토큰' if n else '집계 전')
                 +f'\n{stop} 비교 예정')
-    lines = [heading, f'헤르메스 {min(days)}~{max(days)[5:]} 추정 {bn:,}건 → 릴레이 실측 {n:,}건']
+    lines = [heading, f'헤르메스 {min(days)}~{max(days)[5:]} 추정 {bn:,}건 → 태몽월드 실측 {n:,}건']
     if n:
         lines.extend([_metric('요청당',bt/bn,tokens/n), _metric('일평균',bt/7,tokens/7)])
         if not unknown:

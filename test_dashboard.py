@@ -208,7 +208,7 @@ class DashboardTests(unittest.TestCase):
             # Cookie works for GET / and GET /api/overview
             code, hdrs, body = _invoke_handler(hcls, 'GET', '/', {'Cookie': 'dash_token=secret-pin'})
             self.assertEqual(code, 200)
-            self.assertIn('Telegram Agent Relay', body)
+            self.assertIn('Taemong World', body)
             self.assertEqual(hdrs.get('x-frame-options'), 'DENY')
             self.assertEqual(hdrs.get('x-content-type-options'), 'nosniff')
 

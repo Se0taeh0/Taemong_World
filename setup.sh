@@ -4,7 +4,7 @@ set -euo pipefail
 BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$BASE"
 
-echo "=== Telegram Agent Relay Setup ==="
+echo "=== Taemong World Setup ==="
 echo "Install directory: $BASE"
 echo
 
@@ -121,7 +121,7 @@ if [[ "${INSTALL_SVC:-}" =~ ^[Yy]$ ]]; then
   systemctl --user enable --now telegram-agent-relay.service
   systemctl --user status telegram-agent-relay.service --no-pager -n 10 || true
 else
-  echo "You can run the relay manually with:"
+  echo "You can run Taemong World manually with:"
   echo "  set -a && . \"$ENV_FILE\" && set +a && \"$BASE/.venv/bin/python3\" -I -B \"$BASE/relay.py\""
 fi
 

@@ -53,7 +53,7 @@ class Study(unittest.TestCase):
         self.assertIn('측정 중',w.render(self.db,'2026-12-24',finalize=True))
         w.configure(self.db,dt.date(2026,12,25),ref())
         text=w.render(self.db,'2026-12-25',finalize=True)
-        self.assertIn('릴레이 실측 7건',text)
+        self.assertIn('태몽월드 실측 7건',text)
         self.assertIn('요청당 100 → 50 (50.0% 감소)',text)
         self.assertIn('일평균 100 → 50',text)
         self.assertIn('캐시 읽기 제외 요청당 75 → 35',text)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone, zero-dependency web dashboard for Telegram Agent Relay.
+"""Standalone, zero-dependency web dashboard for Taemong World.
 
 Strictly read-only against SQLite state/history DBs (?mode=ro) so it never
 contends with or blocks the running relay service. Defaults to 127.0.0.1:8787.
@@ -780,7 +780,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Telegram Agent Relay — Dashboard</title>
+<title>Taemong World — Dashboard</title>
 <style>
 :root {
   --bg: #0b1020; --surface: #121a2f; --surface2: #18223d; --border: #253358;
@@ -898,7 +898,7 @@ svg.chart { width: 100%; height: 220px; display: block; }
   <div class="brand">
     <div class="logo">TR</div>
     <div>
-      <h1>Telegram Agent Relay</h1>
+      <h1>Taemong World</h1>
       <small id="subline">Loading status…</small>
     </div>
   </div>
@@ -1283,7 +1283,7 @@ $('#loginForm').addEventListener('submit', async e => {
   }
 });
 $('#restartBtn').addEventListener('click', async () => {
-  if (!confirm('진행 중인 작업이 끝난 뒤 릴레이 서비스를 안전하게 재시작할까요?')) return;
+  if (!confirm('진행 중인 작업이 끝난 뒤 태몽월드를 안전하게 재시작할까요?')) return;
   let tok = getToken();
   if (!tok) {
     tok = (prompt('재시작을 위해 대시보드 토큰을 입력해 주세요:') || '').trim();
@@ -1558,7 +1558,7 @@ def make_handler(
 
 
 def main():
-    ap = argparse.ArgumentParser(description='Telegram Agent Relay lightweight web dashboard')
+    ap = argparse.ArgumentParser(description='Taemong World lightweight web dashboard')
     ap.add_argument('--host', default=os.environ.get('DASHBOARD_HOST', '127.0.0.1'))
     ap.add_argument('--port', type=int, default=int(os.environ.get('DASHBOARD_PORT', '8787')))
     ap.add_argument('--base-dir', default=str(pathlib.Path(__file__).resolve().parent))
