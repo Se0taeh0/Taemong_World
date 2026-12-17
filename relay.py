@@ -2297,6 +2297,28 @@ def _usage_counts(usage):
     return sum(counts[:3]),counts[3]
 
 
+CACHE_READ_WEIGHT=0.1
+
+
+def _weighted_tokens(usage):
+    # Rereading a cached prefix costs about a tenth of fresh input, so the
+    # per-task cap counts it that way. Codex folds cached tokens into input.
+    if not isinstance(usage,dict):return 0
+    def n(k):
+        v=usage.get(k)
+        return v if type(v) is int and v>0 else 0
+    reread=n('cache_read_input_tokens') or n('cache_read_tokens')
+    folded=min(n('cached_input_tokens'),n('input_tokens'))
+    fresh=n('input_tokens')-folded+n('cache_creation_input_tokens')+n('output_tokens')
+    return int(fresh+(reread+folded)*CACHE_READ_WEIGHT)
+
+
+def _token_limit_text(job=None):
+    out='⚠️ 작업당 토큰 한도에 도달해 중단했어. /new 또는 범위를 줄여 다시 요청해 줘.'
+    partial=redact_chat(getattr(job,'partial_text','') or '').strip() if job else ''
+    return out+('\n\n**멈추기 전까지 쓴 내용**\n'+partial if partial else '')
+
+
 def _context_size(usage):
     inputs,outputs=_usage_counts(usage) or (0,0)
     return inputs+outputs if inputs else 0
@@ -2319,10 +2341,9 @@ def measure(engine,model,u,*,context_size=None):
     if type(limit) is int and limit>0 and total-inputs-outputs<limit<=total and getattr(meter,'tg',None):
         try:meter.tg.call('sendMessage',chat_id=int(OWNER),text=f'{acc} 자체 한도 도달 {label}: {total}/{limit} (KST)')
         except Exception:log.warning('quota notification failed')
-    meter.task_tokens=getattr(meter,'task_tokens',0)+inputs+outputs
-    max_tok=getattr(meter,'max_task_tokens',0)
-    if type(max_tok) is int and max_tok>0 and meter.task_tokens>max_tok:
-        raise TokenLimitError(f'task tokens {meter.task_tokens}/{max_tok}')
+    meter.task_tokens=getattr(meter,'task_tokens',0)+_weighted_tokens(u)
+    # Never raise here: the reply is already complete. The turn loop checks
+    # the cap before starting another round.
 
 
 def clean_assets(key,kind=None,name=None,body=None):
@@ -3651,9 +3672,23 @@ def _fit_context(context,budget):
     return cut[nl+1:] if nl!=-1 and len(cut)-nl-1>0 else cut
 
 
+def _keep_partial(job,ev):
+    if ev.get('parent_tool_use_id'):return
+    parts=[]
+    if ev.get('type')=='assistant' and isinstance(ev.get('message'),dict):
+        content=ev['message'].get('content')
+        parts=[b.get('text') for b in content if isinstance(b,dict) and b.get('type')=='text'] if isinstance(content,list) else []
+    elif ev.get('type')=='item.completed' and isinstance(ev.get('item'),dict) and ev['item'].get('type')=='agent_message':
+        parts=[ev['item'].get('text')]
+    for part in parts:
+        if isinstance(part,str) and part.strip() and parse_tool_call(part) is None:
+            job.partial_text=(getattr(job,'partial_text','')+'\n\n'+part.strip()).strip()[-3000:]
+
+
 def _stream_cb(tg,room,mid,job=None,max_tok=0,progress=None,streamer=None):
-    state={'tokens':0}
+    state={'tokens':0,'calls':{}}
     prior=getattr(meter,'task_tokens',0)
+    if job:job.partial_text=''
     pending=''
     def on_chunk(chunk):
         nonlocal pending
@@ -3669,18 +3704,23 @@ def _stream_cb(tg,room,mid,job=None,max_tok=0,progress=None,streamer=None):
             if streamer:
                 try:streamer.feed(ev)
                 except Exception:pass
+            if job:_keep_partial(job,ev)
             msg_u=ev.get('message',{}).get('usage') if isinstance(ev.get('message'),dict) else None
             su_u=ev.get('step_update',{}).get('usage') if isinstance(ev.get('step_update'),dict) else None
             res_u=ev.get('result',{}).get('usage') if isinstance(ev.get('result'),dict) else None
             u=next((cand for cand in (ev.get('usage'),msg_u,su_u,res_u) if isinstance(cand,dict)),None)
-            if u and max_tok>0 and job:
+            # Final usage events arrive with the finished answer. Keep it.
+            final=ev.get('type') in ('result','turn.completed') or u is res_u
+            if u and not final and max_tok>0 and job:
                 base=getattr(meter,'turn_base_usage',None)
                 du=_delta_usage(u,base) if isinstance(base,dict) or 'cache_read_tokens' in u else u
                 if isinstance(du,dict):
-                    cr=du.get('cache_read_input_tokens')
-                    if cr is None:
-                        cr=du.get('cache_read_tokens',0)
-                    tot=sum(int(v) for v in (du.get('input_tokens',0),du.get('cache_creation_input_tokens',0),cr,du.get('output_tokens',0)) if isinstance(v,(int,float)))
+                    tot=_weighted_tokens(du)
+                    ident=ev['message'].get('id') if u is msg_u else None
+                    if isinstance(ident,str) and ident:
+                        # Claude reports each request on its own and repeats it per block.
+                        state['calls'][ident]=max(state['calls'].get(ident,0),tot)
+                        tot=sum(state['calls'].values())
                     state['tokens']=max(state['tokens'],tot)
                     if prior+state['tokens']>max_tok:
                         job.token_exceeded=True
@@ -4380,6 +4420,9 @@ def process(tg, msg, called):
                             if job.stop.is_set():raise control.Halt()
                             control.event(job.key,'delivery');job.effect=True
                     break
+                cap=getattr(meter,'max_task_tokens',0)
+                if type(cap) is int and 0<cap<getattr(meter,'task_tokens',0):
+                    raise TokenLimitError(f'task tokens {meter.task_tokens}/{cap}')
                 steps+=1
                 if steps>8:raise RuntimeError('tool step limit exceeded')
                 if streamer:streamer.reset_round()
@@ -4468,7 +4511,7 @@ def process(tg, msg, called):
             job.model=False
             job.end='failed'
             job.stop.clear()
-            out='⚠️ 작업당 토큰 한도에 도달해 중단했어. /new 또는 범위를 줄여 다시 요청해 줘.'
+            out=_token_limit_text(job)
             voice=False
             state='토큰 한도 중단'
         else:
@@ -4487,7 +4530,7 @@ def process(tg, msg, called):
             job.model=False
             job.end='failed'
             job.stop.clear()
-        out='⚠️ 작업당 토큰 한도에 도달해 중단했어. /new 또는 범위를 줄여 다시 요청해 줘.'
+        out=_token_limit_text(job)
         voice=False
         state='토큰 한도 중단'
     except Exception as exc:

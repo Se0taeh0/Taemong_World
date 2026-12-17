@@ -744,7 +744,7 @@ class Review(unittest.TestCase):
         comp=r.compact_tool_output('START_'+'X'*2000+'_END',cap=400)
         self.assertLessEqual(len(comp),410)
         self.assertTrue(comp.startswith('START_'));self.assertIn('[중략',comp);self.assertTrue(comp.endswith('_END'))
-        p=subprocess.CompletedProcess([],0,json.dumps({'result':'partial','usage':{'input_tokens':40,'output_tokens':20}}))
+        p=subprocess.CompletedProcess([],0,json.dumps({'result':json.dumps({'relay_tool':'list'}),'usage':{'input_tokens':40,'output_tokens':20}}))
         with patch.object(r,'claude_env',return_value={}),patch.object(r.control,'run',return_value=p),patch.dict(r.CONF,max_task_tokens=50):
             r.handle(self.t,msg('토큰 제한 테스트',431))
         sent=[kw['text'] for m,kw in self.t.events if m=='sendMessage']
@@ -2047,7 +2047,7 @@ class Review(unittest.TestCase):
         # 6. _stream_cb catches AGY step_update.usage & cache_read_tokens for max_task_tokens enforcement
         j_tok=r.control.Job((sc,100))
         cb_tok=r._stream_cb(self.t,'-2:492',None,job=j_tok,max_tok=100)
-        cb_tok(json.dumps({'step_update':{'step_type':'agent_response','usage':{'input_tokens':50,'cache_read_tokens':60,'output_tokens':10}}})+'\n')
+        cb_tok(json.dumps({'step_update':{'step_type':'agent_response','usage':{'input_tokens':50,'cache_read_tokens':600,'output_tokens':10}}})+'\n')
         self.assertTrue(j_tok.token_exceeded)
         self.assertTrue(j_tok.stop.is_set())
 
