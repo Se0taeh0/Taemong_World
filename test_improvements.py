@@ -22,11 +22,50 @@ class Improvements(unittest.TestCase):
     def setUp(self):
         lane_rank._recent.clear()
         with r._db_lock, r.DB:
-            for table in ('reply_queue', 'tasks', 'inbound', 'journal', 'kv', 'controls', 'versions'):
+            for table in ('reply_queue', 'tasks', 'inbound', 'journal', 'kv', 'controls', 'versions', 'runs'):
                 r.DB.execute('delete from ' + table)
         r.meter.update = None
         self.addCleanup(setattr, r.meter, 'update', None)
         self.t = Telegram()
+
+    def test_login_expiry_is_not_reported_as_quota(self):
+        error='Failed to authenticate: OAuth session expired and could not be refreshed'
+        for stdout,stderr in [('',error),(json.dumps(dict(is_error=True,result=error)), '')]:
+            with self.assertRaises(r.AuthError) as caught:
+                r.claude_result(subprocess.CompletedProcess([],1,stdout,stderr),'sonnet')
+            text=r._model_error_text('claude',caught.exception)
+            self.assertIn('Claude 로그인 세션이 만료',text)
+            self.assertNotIn('OAuth',text)
+            self.assertNotIn('한도',text)
+
+    def test_exhaustion_and_transient_limits_are_distinct(self):
+        for i,reason in enumerate(('usage limit reached','429 too many requests')):
+            topic=8830+i
+            tg=Telegram()
+            with patch.object(r,'ACCOUNT','A'), patch.dict(r.CONF,choices=[],limits={},failover_model={}), \
+                 patch.object(r,'_slot_available',return_value=True), \
+                 patch.object(r,'_quota_utilization',return_value=1), \
+                 patch.object(r,'run_claude',side_effect=r.RateLimitError(reason)) as cl, \
+                 patch.object(r,'run_codex',side_effect=AssertionError('depleted')) as cx:
+                r.handle(tg,msg('작업을 계속해줘',topic))
+            cl.assert_called_once()
+            cx.assert_not_called()
+            reply=' '.join(k.get('text','') for _,k in tg.events)
+            self.assertIn('모든 모델의 한도를 소진' if not i else '전환할 수 있는 모델이 없어',reply)
+            self.assertNotIn(reason,reply)
+            if i:self.assertNotIn('한도를 소진',reply)
+
+    def test_skill_reference_with_particles_and_long_body(self):
+        key=r.scope('-2:8825')
+        skill=root/'assets'/key/'skills'/'sample-audit'
+        skill.mkdir(parents=True)
+        (skill/'SKILL.md').write_text('점검 절차 '+('단계별 확인 '*1000))
+        for query in ('sample-audit으로 점검', '스킬 `sample-audit` 실행', '$sample-audit', '/skill sample-audit'):
+            note=r.asset_note(key,query)
+            self.assertIn('점검 절차',note)
+            self.assertLessEqual(len(note),4000)
+        for query in ('sample-audit-extra', 'sample-audit용어', 'other-sample-audit'):
+            self.assertNotIn('점검 절차',r.asset_note(key,query))
 
     def test_agy_bidirectional_failover_and_quota_utilization(self):
         qdir = r.DATA / 'quota'
@@ -121,12 +160,63 @@ class Improvements(unittest.TestCase):
         dc.mid = 99
         self.assertFalse(dc.update('진행'))
 
+    def test_chat_reaches_process(self):
+        for raw, expected in [('비밀번호: 바꾸는 법','비밀번호: 바꾸는 법'),
+                              ('token=123개입니다','token=123개입니다'),
+                              ('설명 password=fixture 끝','설명 password=[REDACTED] 끝')]:
+            with patch.object(r,'process') as process, patch.object(r,'allowed',return_value=True):
+                r.original_handle(self.t,msg(raw,18273))
+                self.assertEqual(process.call_args.args[1]['text'],expected)
+
+    def test_mp4_upload(self):
+        tg=Mock()
+        tg.upload.return_value={'ok':True}
+        r._upload_artifact(tg,Path('clip.mp4'),1,2,b'clip')
+        self.assertEqual(tg.upload.call_args.args[:2],('sendVideo','video'))
+
+    def test_redaction_context(self):
+        for text in ('Bearer 인증 방식', '비밀번호: 변경 방법', '비밀번호: 재설정 절차',
+                     'token=123개', 'the bearer of bad news'):
+            self.assertEqual(store.redact_chat(text), text)
+        for text in ('Authorization: Bearer abc', 'Authorization: Basic abc',
+                     'Bearer ' + 'x' * 20, '비밀번호: abc', 'access_token=123개',
+                     'password="a b"', '{"token":"abc"}', 'API_KEY=abc'):
+            masked = store.redact(text)
+            self.assertIn('[REDACTED]', masked)
+            self.assertIsNone(store.SECRET.search(masked))
+            self.assertEqual(store.redact(masked), masked)
+        self.assertEqual(json.loads(store.redact('{"token":"abc","ok":1}')),
+                         {'token': '[REDACTED]', 'ok': 1})
+
+    def test_redaction_chat_does_not_relax_storage(self):
+        for text in ('비밀번호: 바꾸는 법', '비밀번호: 초기화하는 방법?', 'token=123개입니다'):
+            self.assertEqual(store.redact_chat(text), text)
+            self.assertTrue(store.SECRET.search(text))
+            self.assertIn('[REDACTED]', store.redact(text))
+        for text in ('access_token=123개입니다', 'Authorization: Digest username="fixture", response="fixture"',
+                     'password: "unfinished fixture', 'password=a&fixture', '비밀번호: fixture'):
+            self.assertNotIn('fixture', store.redact_chat(text))
+            self.assertIn('[REDACTED]', store.redact_chat(text))
+
+    def test_redaction_json_types_and_structure(self):
+        import relay_media
+        for value in (123, False, None, ['fixture'], {'inner': 'fixture'}, 'fixture'):
+            obj = [{'token': value, 'ok': True, 'nested': {'API_KEY': value}}, 42]
+            raw = json.dumps(obj, separators=(',', ':'))
+            expected = [{'token': '[REDACTED]', 'ok': True, 'nested': {'API_KEY': '[REDACTED]'}}, 42]
+            for masked in (store.redact(raw), store.redact_chat(raw),
+                           relay_media.mask_text(raw.encode(), '.json', store.SECRET)):
+                self.assertEqual(json.loads(masked), expected)
+            self.assertEqual(store.redact(store.redact(raw)), store.redact(raw))
+        self.assertEqual(store.redact('{"ok":true}'), '{"ok":true}')
+
     def test_auto_mode_and_natural_trigger(self):
         priv = lambda text: dict(msg(text, 18273), chat={'id': -2, 'type': 'supergroup'})
         r.handle(self.t, priv('/mode 자율'))
         self.assertEqual(r.control.mode('-2:18273'), 'auto')
         self.assertEqual(r._native_access('-2:18273', {}), 'develop')
-        self.assertEqual(r._native_access(f'{r.LIB}:326', {}), 'web')
+        self.assertEqual(r._native_access(f'{r.LIB}:326', {}), 'research')
+        self.assertEqual(r._native_access(f'{r.LIB}:326', {'ephemeral_guest': True}), 'web')
         with patch.dict(r.CONF, reply_style='반말·두괄식 1/3 요약, 원본 링크 유지'):
             sn_auto = r.system_note(-2, 18273, {'engine': 'agy', 'model': 'gemini-4-neon-high', 'name': 't'}, room_mode='auto')
             self.assertIn('[자율실행모드]', sn_auto)
@@ -135,6 +225,7 @@ class Improvements(unittest.TestCase):
         sn_default = r.system_note(-2, 18273, {'engine': 'agy', 'model': 'gemini-4-neon-high', 'name': 't'}, room_mode='research')
         self.assertIn('[답변형식]', sn_default)
         self.assertNotIn('1/3', sn_default)
+        self.assertNotIn('사용자가 다음에 해야', sn_default)
         sn_trig = r.system_note(-2, 18273, {'engine': 'agy', 'model': 'gemini-4-neon-high', 'name': 't'}, room_mode='research', auto_exec=True)
         self.assertIn('[자율실행모드]', sn_trig)
         sn_lib = r.system_note(int(r.LIB), 326, {'engine': 'agy', 'model': 'gemini-4-neon-high', 'name': 'lib'}, room_mode='auto', auto_exec=True)
@@ -176,7 +267,7 @@ class Improvements(unittest.TestCase):
             store.insert(db, k1, 'user', '오늘 과제 정리해줘', now, 'g1')
             store.insert(db, k1, 'user', '[Cron delivery: 하루 정리 보고] failed', now + 1, 'g2')
             store.insert(db, k2, 'user', '독립에이전트 버그 수정', now + 2, 'g3')
-            store.insert(db, k2, 'user', '[User A] [ASYNC DELEGATION BATCH COMPLETE — deleg_1] done', now + 3, 'g4')
+            store.insert(db, k2, 'user', '[태호 서] [ASYNC DELEGATION BATCH COMPLETE — deleg_1] done', now + 3, 'g4')
         joined = '\n'.join(store.packets_group(r.DATA, k1, now - 60, now + 60))
         self.assertIn('T:6', joined)
         self.assertIn('T:18273', joined)
@@ -347,7 +438,7 @@ class Improvements(unittest.TestCase):
              patch.object(mc.shutil, 'which', return_value='/usr/bin/agy'), \
              patch.object(mc.subprocess, 'run', return_value=Mock(returncode=0, stdout=agy_stdout, stderr='')):
             # Step 1: /model opens 3 provider buttons (Claude, Gemini, Codex)
-            r.handle(self.t, msg('/model', 301))
+            r.handle(self.t, msg('/model@REal_Taemong_bot', 301))
             prov_kb = [kw for m, kw in self.t.events if m == 'sendMessage' and 'reply_markup' in kw][-1]['reply_markup']['inline_keyboard'][0]
             self.assertEqual(len(prov_kb), 3)
             self.assertIn('Claude', prov_kb[0]['text'])
@@ -358,6 +449,7 @@ class Improvements(unittest.TestCase):
             mid1 = r.pending[prov_kb[1]['callback_data'][3:]]['mid']
             r.callback(self.t, {'id': 'q1', 'from': {'id': 1, 'is_bot': False}, 'data': prov_kb[1]['callback_data'],
                                 'message': {'chat': {'id': -2}, 'message_id': mid1, 'message_thread_id': 301}})
+            self.assertEqual([kw['text'] for m, kw in self.t.events if m == 'answerCallbackQuery'][-1], 'Gemini (AGY) 선택 완료')
             edit_g = [kw for m, kw in self.t.events if m == 'editMessageText'][-1]
             g_btns = [b for row in edit_g['reply_markup']['inline_keyboard'] for b in row]
             g_texts = [b['text'] for b in g_btns]
@@ -388,6 +480,7 @@ class Improvements(unittest.TestCase):
             pick_cb = x_btns[0]['callback_data']
             r.callback(self.t, {'id': 'q4', 'from': {'id': 1, 'is_bot': False}, 'data': pick_cb,
                                 'message': {'chat': {'id': -2}, 'message_id': mid1, 'message_thread_id': 301}})
+            self.assertEqual([kw['text'] for m, kw in self.t.events if m == 'answerCallbackQuery'][-1], '모델 변경 완료')
             saved = json.loads(r.kv_get('model:' + r.scope('-2:301')))
             self.assertEqual(saved, {'engine': 'codex', 'model': 'gpt-6.3-astra'})
 
@@ -402,7 +495,7 @@ class Improvements(unittest.TestCase):
             self.assertTrue(any('Fable 5.2 (크레딧)' in s for s in c_texts))
         mc.reset_caches()
 
-    def test_global_reasoning_command_applies_to_all_engines(self):
+    def test_room_reasoning_command_applies_to_all_engines(self):
         import model_catalog as mc
         mc.reset_caches()
         fake_home = r.DATA / 'fake_home_rc'
@@ -421,26 +514,29 @@ class Improvements(unittest.TestCase):
         r_btns = [b for row in rk_msg['reply_markup']['inline_keyboard'] for b in row]
         xhigh_btn = next(b for b in r_btns if 'XHigh' in b['text'])
         mid_r = r.pending[xhigh_btn['callback_data'].split('_', 1)[1]]['mid']
-        with patch.object(r, '_agy_evict_all') as evict_mock:
+        with patch.object(r, '_agy_evict_room') as evict_mock:
             r.callback(self.t, {'id': 'qr1', 'from': {'id': 1, 'is_bot': False}, 'data': xhigh_btn['callback_data'],
                                 'message': {'chat': {'id': -2}, 'message_id': mid_r, 'message_thread_id': 302}})
-        evict_mock.assert_called_once()
-        self.assertEqual(r.global_reasoning(), 'xhigh')
+        self.assertEqual([kw['text'] for m, kw in self.t.events if m == 'answerCallbackQuery'][-1], '추론 강도 변경 완료')
+        evict_mock.assert_called_once_with('-2:302')
+        self.assertEqual(r.room_reasoning('-2:303'), '')
+        r.handle(self.t, msg('/reasoning low', 303))
+        self.assertEqual(r.room_reasoning('-2:302'), 'xhigh')
 
         # Verify AGY suffix switching & clamping, Claude clamping/omission, and Codex max/xhigh
         with patch.object(r, 'HOME', fake_home):
-            self.assertEqual(r._resolve_agy('gemini-4-neon-high'), ('gemini-4-neon-xhigh', ''))
-            self.assertEqual(r._resolve_agy('gemini-4-carbon-high'), ('gemini-4-carbon-high', ''))
-            self.assertEqual(r._resolve_agy('gemini-pro-orchestrator-neon'), ('gemini-pro-orchestrator-neon', 'xhigh'))
-            self.assertEqual(mc.resolve_claude_effort('claude-opus-5-5', r._effective_effort(), home=fake_home), 'xhigh')
-            self.assertEqual(mc.resolve_claude_effort('claude-opus-4-6', r._effective_effort(), home=fake_home), 'high')
-            self.assertEqual(mc.resolve_claude_effort('claude-haiku-4-5-20251001', r._effective_effort(), home=fake_home), '')
+            self.assertEqual(r._resolve_agy('gemini-4-neon-high', room='-2:302'), ('gemini-4-neon-xhigh', ''))
+            self.assertEqual(r._resolve_agy('gemini-4-carbon-high', room='-2:302'), ('gemini-4-carbon-high', ''))
+            self.assertEqual(r._resolve_agy('gemini-pro-orchestrator-neon', room='-2:302'), ('gemini-pro-orchestrator-neon', 'xhigh'))
+            self.assertEqual(mc.resolve_claude_effort('claude-opus-5-5', r._effective_effort(room='-2:302'), home=fake_home), 'xhigh')
+            self.assertEqual(mc.resolve_claude_effort('claude-opus-4-6', r._effective_effort(room='-2:302'), home=fake_home), 'high')
+            self.assertEqual(mc.resolve_claude_effort('claude-haiku-4-5-20251001', r._effective_effort(room='-2:302'), home=fake_home), '')
 
             # Direct text command: /reasoning max -> applies to codex and clamps AGY neon to xhigh
             r.handle(self.t, msg('/reasoning max', 302))
-            self.assertEqual(r.global_reasoning(), 'max')
-            self.assertEqual(r._resolve_agy('gemini-4-neon-high'), ('gemini-4-neon-xhigh', ''))
-            self.assertEqual(mc.resolve_codex_effort('gpt-6.3-astra', r._effective_effort(), home=fake_home), 'max')
+            self.assertEqual(r.room_reasoning('-2:302'), 'max')
+            self.assertEqual(r._resolve_agy('gemini-4-neon-high', room='-2:302'), ('gemini-4-neon-xhigh', ''))
+            self.assertEqual(mc.resolve_codex_effort('gpt-6.3-astra', r._effective_effort(room='-2:302'), home=fake_home), 'max')
 
             # Check actual CLI flags passed by run_codex & run_agy
             seen_cmds = []
@@ -459,8 +555,9 @@ class Improvements(unittest.TestCase):
 
             # Reset via /reasoning 기본 -> restores default
             r.handle(self.t, msg('/reasoning 기본', 302))
-            self.assertEqual(r.global_reasoning(), '')
-            self.assertEqual(r._resolve_agy('gemini-4-neon-high'), ('gemini-4-neon-high', ''))
+            self.assertEqual(r.room_reasoning('-2:302'), '')
+            self.assertEqual(r.room_reasoning('-2:303'), 'low')
+            self.assertEqual(r._resolve_agy('gemini-4-neon-high', room='-2:302'), ('gemini-4-neon-high', ''))
         mc.reset_caches()
 
     def test_r1_1_native_access_unset_room_and_replay_payload(self):
@@ -485,6 +582,14 @@ class Improvements(unittest.TestCase):
         with patch.object(r, 'run_claude', side_effect=lambda *a: (seen_kv.append(r.kv_get('readonly-turn:902')), 'ok')[1]):
             self.assertTrue(r.dispatch_one(self.t))
         self.assertIsNone(seen_kv[1])
+
+    def test_unlimited_test_room(self):
+        with patch.dict(r.CONF, max_task_tokens=1500000, unlimited_rooms=['-2:901']):
+            room = '-2:901'
+            self.assertEqual(r._task_token_limit(room, {}), 0)
+            self.assertEqual(r._task_token_limit(room, {'max_task_tokens': 50}), 0)
+            self.assertEqual(r._task_token_limit('-2:18273', {}), 1500000)
+            self.assertEqual(r._task_token_limit('-2:903', {'max_task_tokens': 50}), 50)
 
     def test_r1_2_token_limit_reply_delivery_and_agy_delta_usage(self):
         # 1. _stream_cb uses delta from meter.turn_base_usage without double counting cache_read_tokens
@@ -641,7 +746,8 @@ class Improvements(unittest.TestCase):
         bad_svg.write_text('<svg>AIzaSyDummySecretToken1234567890</svg>')
         with self.assertRaises(PermissionError):
             r._validate_artifact_safe(bad_svg)
-        self.assertFalse(bad_svg.exists())
+        # Reject delivery without deleting the user's source file.
+        self.assertEqual(bad_svg.read_text(), '<svg>AIzaSyDummySecretToken1234567890</svg>')
 
     def test_r2_6_recall_cron_agy_pool_and_auto_compact_cooldown(self):
         import datetime, io
@@ -727,8 +833,8 @@ class Improvements(unittest.TestCase):
 
         # 6. auto_compact cooldown skips retry for compact_retry_cooldown_s and clears on /reset
         r.kv_set('model:' + r.scope('-2:708'), json.dumps({'engine': 'claude', 'model': 'sonnet'}))
-        r.kv_set('cturns:' + r.scope('-2:708'), 5)
-        with patch.dict(r.CONF, auto_compact=True, compact_after_turns=1, compact_retry_cooldown_s=600), \
+        with patch.dict(r.CONF, auto_compact=True, input_chars=16000, compact_retry_cooldown_s=600), \
+             patch.object(r, 'history', return_value='가' * 17000), \
              patch.object(r, 'compact_conversation', side_effect=RuntimeError('compact fail')) as cmp_m, \
              patch.object(r, 'run_claude', return_value='응답'):
             r.handle(self.t, msg('첫요청', 708))

@@ -199,6 +199,37 @@ def read_claude_session_quota(claude_dir, now_ts=None):
     return None
 
 
+def parse_claude_usage(text, now_ts=None):
+    """Parse `claude -p /usage` lines such as
+    'Current session: 7% used · 27m of 5h · resets Dec 17, 8:50pm (Asia/Seoul)'."""
+    now = time.time() if now_ts is None else float(now_ts)
+    windows = {}
+    for ln in (text or '').splitlines():
+        m = re.match(r'\s*Current (session|week \(all models\)):\s*(\d+(?:\.\d+)?)% used(.*)', ln, re.I)
+        if not m or not 0.0 <= float(m.group(2)) <= 100.0:
+            continue
+        reset = None
+        r = re.search(r'resets (?:([A-Za-z]{3})[a-z]* (\d{1,2}),? (?:at )?)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*\(([^)]+)\)', m.group(3), re.I)
+        if r:
+            try:
+                here = datetime.datetime.fromtimestamp(now, ZoneInfo(r.group(6)))
+                hour = int(r.group(3)) % 12 + (12 if r.group(5).lower() == 'pm' else 0)
+                dt = here.replace(hour=hour, minute=int(r.group(4) or 0), second=0, microsecond=0)
+                if r.group(1):
+                    month = 'jan feb mar apr may jun jul aug sep oct nov dec'.split().index(r.group(1).lower()) + 1
+                    dt = dt.replace(month=month, day=int(r.group(2)))
+                    if dt < here - datetime.timedelta(days=180):
+                        dt = dt.replace(year=dt.year + 1)
+                elif dt <= here:
+                    dt += datetime.timedelta(days=1)
+                reset = dt.timestamp() if dt.timestamp() > now else None
+            except (ValueError, KeyError, OSError):
+                reset = None
+        name = 'five_hour' if m.group(1).lower() == 'session' else 'weekly'
+        windows[name] = {'remaining_pct': round(100.0 - float(m.group(2)), 1), 'reset_at': reset}
+    return windows
+
+
 def _atomic_write(path, payload):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='.q_', suffix='.tmp')
@@ -280,12 +311,25 @@ def sync(data_dir, conf, acc, run_fn=None):
         elif provider == 'claude':
             cl_dirs = conf.get('claude_session_dirs') if isinstance(conf.get('claude_session_dirs'), dict) else {}
             s_dir = Path(cl_dirs[acc]) if acc in cl_dirs else (data_dir / 'login' / acc / 'projects')
-            windows = read_claude_session_quota(s_dir, now_ts)
+            login = data_dir / 'login' / acc
+            if (login / '.credentials.json').is_file():
+                try:
+                    cl_env = dict(_sanitized_env(), CLAUDE_CONFIG_DIR=str(login))
+                    cl_bin = shutil.which('claude', path=cl_env['PATH']) or 'claude'
+                    p = fn([cl_bin, '-p', '/usage', '--output-format', 'text', '--no-session-persistence'],
+                           input='', capture_output=True, text=True, timeout=20, env=cl_env, cwd=str(data_dir))
+                    if p.returncode == 0:
+                        windows = parse_claude_usage(p.stdout, now_ts) or None
+                except Exception:
+                    windows = None
+            live = bool(windows)
+            if not windows:
+                windows = read_claude_session_quota(s_dir, now_ts)
             if windows:
                 first_min = min(windows.values(), key=lambda w: w['remaining_pct'])
                 pct = first_min['remaining_pct']
                 reset_at = first_min['reset_at']
-                src = 'claude_session'
+                src = 'claude_cli' if live else 'claude_session'
         if pct is None and isinstance(budgets.get(provider), int) and budgets[provider] > 0:
             used = sum(tot for m, tot in rows if str(m).startswith(provider + ':'))
             pct = round(max(0.0, 100.0 * (1.0 - used / budgets[provider])), 1)

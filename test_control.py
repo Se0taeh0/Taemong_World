@@ -11,6 +11,40 @@ class Tests(unittest.TestCase):
     def setUp(self):
         self.t=Telegram()
     def send(self,*args):r.handle(self.t,msg(*args))
+    def test_shared_owner_attachments(self):
+        path=r.INBOX/'sample.jpg'
+        path.write_bytes(b'fixture')
+        calls=[]
+        def capture(room,prompt,route,note):
+            calls.append((prompt,route))
+            return 'received'
+        with (
+            patch.object(self.t,'download',create=True,return_value=path) as download,
+            patch.object(r,'transcribe',return_value='spoken sample'),
+            patch.object(r,'send_voice'),
+            patch.object(r,'engine_fn',return_value=capture),
+        ):
+            for i,kind in enumerate(('photo','document','voice','audio','video')):
+                with self.subTest(kind=kind):
+                    item={'file_id':kind}
+                    m=msg('',701+i)
+                    m.update(chat={'id':int(r.LIB)},caption='태몽 이거 봐줘')
+                    m[kind]=[item] if kind=='photo' else item
+                    r.handle(self.t,m)
+                    download.assert_called_with(kind,r.INBOX)
+                    self.assertEqual(len(calls),i+1,self.t.events)
+                    prompt,route=calls[-1]
+                    self.assertIn(m['caption'],prompt)
+                    self.assertIn('spoken sample' if kind in ('voice','audio') else '첨부 파일:',prompt)
+                    if kind=='photo':
+                        self.assertEqual(route['_images'][0].read_bytes(),b'fixture')
+                    self.assertTrue(route['ephemeral'])
+                    self.assertIn('received',str(self.t.events))
+            download.reset_mock()
+            for caption in ('/exec nope',''):
+                r.handle(self.t,dict(m,caption=caption,message_thread_id=711))
+            download.assert_not_called()
+
     def test_fast(self):
         with r.room_lock('-2:301'):
             t=threading.Thread(target=self.send,args=('/stop',),daemon=True);t.start();t.join(.4)
@@ -35,21 +69,123 @@ class Tests(unittest.TestCase):
     def test_steer(self):self.steer(304,False)
     def test_uncertain(self):self.steer(305,True)
     def steer(self,n,unknown):
-        started=threading.Event();calls=[]
+        started=threading.Event();release=threading.Event();calls=[]
         def model(room,prompt,*args):
             calls.append(prompt)
             if len(calls)==1:
-                started.set();j=r.control.current();j.stop.wait(2)
+                started.set();release.wait(3)
                 if unknown:raise subprocess.TimeoutExpired('fake',1)
-                raise r.control.Halt()
+                return 'unpublished draft'
             return 'corrected'
         with patch.object(r,'run_claude',model),patch.object(r,'run_codex',model):
             t=threading.Thread(target=self.send,args=('original',n));t.start();self.assertTrue(started.wait(1))
             self.send('/stop',n,8);self.send('/stop',999);self.send('/stop 7',n);self.assertTrue(t.is_alive())
-            self.send('/steer 1 new-instruction',n);t.join(2);self.assertFalse(t.is_alive())
+            try:
+                self.send('/steer 1 new-instruction',n)
+                j=r.control.active[(r.scope(f'-2:{n}'),1)]
+                self.assertFalse(j.stop.is_set())
+                self.assertIn(r.control.STEER_ACK,str(self.t.events))
+            finally:
+                release.set();t.join(2)
+            self.assertFalse(t.is_alive())
         self.assertEqual(len(calls),1 if unknown else 2)
-        if not unknown:self.assertIn('new-instruction',calls[-1])
+        if not unknown:
+            for part in ('original','unpublished draft','new-instruction'):
+                self.assertIn(part,calls[-1])
+            self.assertNotIn('unpublished draft',str(self.t.events))
+        self.assertNotIn('stopping',self.states(n))
         self.assertEqual(self.states(n)[-1],'unknown' if unknown else 'success')
+
+    def test_steer_batch_resumes_session_without_executing_stale_tool(self):
+        sid='aaaaaaaa-1111-2222-3333-444444444444'
+        started=threading.Event();release=threading.Event();calls=[]
+        def model(room,prompt,route,note):
+            calls.append((prompt,dict(route)))
+            if len(calls)==1:
+                route['_result']=sid
+                started.set();release.wait(3)
+                return '{"relay_tool":"list"}'
+            return 'adjusted reply'
+        with patch.object(r,'engine_fn',return_value=model),patch.object(r,'run_tool_step') as tool:
+            t=threading.Thread(target=self.send,args=('first task',318));t.start()
+            try:
+                self.assertTrue(started.wait(2))
+                uid=int(r.kv_get('offset',600))+2
+                for i,txt in enumerate(('첫 조건','둘째 조건')):
+                    r.enqueue([dict(update_id=uid+i,message=dict(msg(txt,318),message_id=20+i))])
+                    self.assertTrue(r.dispatch_one(self.t,2,only_id=uid+i))
+                self.assertEqual(str(self.t.events).count(r.control.STEER_ACK),2)
+                self.assertEqual(self.states(318),['queued','running'])
+            finally:
+                release.set();t.join(2)
+            self.assertFalse(t.is_alive())
+            tool.assert_not_called()
+        self.assertEqual(len(calls),2)
+        prompt,route=calls[1]
+        self.assertEqual(route.get('_resume'),sid)
+        self.assertEqual(route.get('_delta_prompt'),prompt)
+        self.assertLess(prompt.index('첫 조건'),prompt.index('둘째 조건'))
+        self.assertNotIn('first task',prompt)
+        self.assertIn('adjusted reply',str(self.t.events))
+
+    def test_stop_after_steer_cancels_pending_continuation(self):
+        started=threading.Event();release=threading.Event()
+        def model(*args):
+            started.set();release.wait(3)
+            return 'obsolete reply'
+        with patch.object(r,'engine_fn',return_value=model):
+            t=threading.Thread(target=self.send,args=('original',319));t.start()
+            try:
+                self.assertTrue(started.wait(2))
+                self.send('/steer 1 new-instruction',319)
+                self.send('/stop 1',319)
+            finally:
+                release.set();t.join(2)
+            self.assertFalse(t.is_alive())
+        self.assertNotIn('obsolete reply',str(self.t.events))
+        self.assertEqual(self.states(319)[-1],'cancelled')
+
+    def test_steer_delayed_past_model_completion_is_queued_once(self):
+        uid=int(r.kv_get('offset',600))+2
+        parsing=threading.Event();release=threading.Event()
+        def model(*args):
+            r.enqueue([dict(update_id=uid,message=dict(msg('late addition',320),message_id=33))])
+            return 'first answer'
+        def parse(_):
+            parsing.set();release.wait(3)
+        with patch.object(r,'engine_fn',return_value=model),patch.object(r,'parse_tool_call',parse):
+            t=threading.Thread(target=self.send,args=('original',320));t.start()
+            try:
+                self.assertTrue(parsing.wait(2))
+                self.assertTrue(r.dispatch_one(self.t,2,only_id=uid))
+                with r._db_lock:
+                    row=r.DB.execute('select cb,state from inbound where id=?',(uid,)).fetchone()
+                self.assertEqual(row,(0,'queued'))
+                self.assertNotIn(r.control.STEER_ACK,str(self.t.events))
+            finally:
+                release.set();t.join(2)
+            self.assertFalse(t.is_alive())
+        with patch.object(r,'engine_fn',return_value=lambda *args:'second answer'):
+            self.assertTrue(r.dispatch_one(self.t,0,only_id=uid))
+            self.assertFalse(r.dispatch_one(self.t,0,only_id=uid))
+        self.assertEqual(self.states(320).count('success'),2)
+
+    def test_steer_keeps_previous_tool_result_and_masks_draft(self):
+        prompts=[]
+        def model(room,prompt,route,note):
+            prompts.append(prompt)
+            if len(prompts)==1:return '{"relay_tool":"list"}'
+            if len(prompts)==2:
+                r.control.fast(room,'/steer','1 shorten reply',None)
+                return 'intermediate password=hiddenXYZ'
+            return 'short reply'
+        with patch.object(r,'engine_fn',return_value=model),patch.object(r,'run_tool_step',return_value='prior result') as tool:
+            self.send('first task',321)
+        self.assertEqual(tool.call_count,1)
+        self.assertEqual(len(prompts),3)
+        for part in ('first task','prior result','intermediate','shorten reply'):
+            self.assertIn(part,prompts[-1])
+        self.assertNotIn('hiddenXYZ',prompts[-1])
     def test_child(self):
         j=r.control.Job(('fixture',1));done=[];marker=root/'start'
         def run():

@@ -11,7 +11,8 @@ def init(db):
 def prepare(r, chat, topic, reply, text):
     uid = getattr(r.meter, 'update', None)
     body = re.sub(r'(?m)^\s*MEDIA:\S+\s*$', '', text.replace('[[audio_as_voice]]','')).strip()
-    if uid is None or not body or r.SECRET.search(body):
+    body=r.redact_chat(body)
+    if uid is None or not body:
         return None
     key = r.scope(f'{chat}:{topic or 0}')
     with r._db_lock, r.DB:

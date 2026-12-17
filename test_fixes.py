@@ -65,7 +65,7 @@ class Fixes(unittest.TestCase):
     def test_account(self):
         with patch.object(r,'ACCOUNT','A'):r.measure('claude','x',{'input_tokens':473})
         with patch.object(r,'ACCOUNT','B'):self.send('/usage')
-        self.assertNotIn('473/',str(self.t.events));self.assertIn('미확인',str(self.t.events))
+        self.assertNotIn('입력 473',str(self.t.events));self.assertIn('미확인',str(self.t.events))
     def test_provider(self):
         p=root/'quota';p.mkdir(exist_ok=True,mode=0o700);f=p/'claude-A.json'
         with patch.object(r,'ACCOUNT','A'),patch.dict(r.CONF,quota_providers=['claude']):

@@ -846,7 +846,8 @@ main { max-width: 1280px; margin: 0 auto; padding: 22px 24px 48px; }
   padding: 18px; box-shadow: 0 8px 24px rgba(0,0,0,.22);
 }
 .card h2 { font-size: 14px; font-weight: 700; color: var(--muted); margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; }
-.kpi-val { font-size: 28px; font-weight: 800; letter-spacing: -.02em; }
+.kpi-val { font-size: 28px; font-weight: 800; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.kpi-val.long { font-size: 20px; }
 .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
 .quota-item { margin-bottom: 14px; }
 .quota-item:last-child { margin-bottom: 0; }
@@ -888,6 +889,7 @@ tr:last-child td { border-bottom: none; }
 .quota-win { margin-top: 10px; }
 .quota-win:first-of-type { margin-top: 0; }
 .empty { color: var(--muted); font-size: 13px; padding: 16px 0; text-align: center; }
+#usageChart { overflow-x: auto; }
 svg.chart { width: 100%; height: 220px; display: block; }
 </style>
 </head>
@@ -998,12 +1000,7 @@ svg.chart { width: 100%; height: 220px; display: block; }
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtNum = n => Number(n || 0).toLocaleString();
-const fmtTok = n => {
-  n = Number(n || 0);
-  if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
-  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
-  return String(n);
-};
+const fmtTok = n => Number(n || 0).toLocaleString('ko-KR');
 const fmtTime = ts => {
   if (!ts) return '-';
   const d = new Date(Number(ts) * 1000);
@@ -1092,7 +1089,7 @@ async function loadOverview() {
     ['오늘 호출 수', fmtNum(c.today_calls), `기준일 ${ov.today}`],
     ['오늘 토큰 합계', fmtTok(c.today_in + c.today_out), `입력 ${fmtTok(c.today_in)} / 출력 ${fmtTok(c.today_out)}`],
     ['활성 세션', fmtNum(c.sessions), `기본 ${(ov.default_route.engine||'-')}:${ov.default_route.model||'-'}`],
-  ].map(([t, v, s]) => `<div class="card"><h2>${esc(t)}</h2><div class="kpi-val">${esc(v)}</div><div class="kpi-sub">${esc(s)}</div></div>`).join('');
+  ].map(([t, v, s]) => `<div class="card"><h2>${esc(t)}</h2><div class="kpi-val${String(v).length > 9 ? ' long' : ''}">${esc(v)}</div><div class="kpi-sub">${esc(s)}</div></div>`).join('');
 
   const provName = p => ({agy:'AGY · Antigravity (Gemini)', codex:'CODEX · OpenAI GPT', claude:'CLAUDE · Claude Code'}[p] || p.toUpperCase());
   const winName = k => ({five_hour:'5시간 한도', weekly:'주간 한도'}[k] || k);
@@ -1157,7 +1154,8 @@ async function loadUsage() {
     $('#usageChart').innerHTML = '<div class="empty">사용량 데이터가 없습니다.</div>';
   } else {
     const maxTok = Math.max(1, ...days.map(d => d.inputs + d.outputs));
-    const W = 760, H = 200, padL = 54, padB = 26, padT = 16;
+    const H = 200, padL = 18, padB = 26, padT = 16;
+    const W = Math.max(760, padL + 16 + days.length * (fmtTok(maxTok).length * 7 + 12));
     const bw = Math.max(16, Math.floor((W - padL - 16) / days.length) - 10);
     const step = (W - padL - 16) / days.length;
     const bars = days.map((d, i) => {
@@ -1173,7 +1171,7 @@ async function loadUsage() {
         <text x="${(x + bw/2).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#8ea0c6" font-size="10">${esc(d.day.slice(5))}</text>
       </g>`;
     }).join('');
-    $('#usageChart').innerHTML = `<svg class="chart" viewBox="0 0 ${W} ${H}">
+    $('#usageChart').innerHTML = `<svg class="chart" style="min-width:${W}px" viewBox="0 0 ${W} ${H}">
       <defs><linearGradient id="gBar" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#22d3ee"/><stop offset="100%" stop-color="#6366f1"/></linearGradient></defs>
       <line x1="${padL}" y1="${H-padB}" x2="${W-10}" y2="${H-padB}" stroke="#253358"/>
       ${bars}

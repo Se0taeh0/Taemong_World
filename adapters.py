@@ -321,10 +321,14 @@ def _ssh_target(host_cfg):
     return host,user,port
 
 
-def ssh_run(host_cfg,cmd,run_fn=None,timeout=30):
+def ssh_argv(host_cfg):
     host,user,port=_ssh_target(host_cfg)
+    return ['ssh','-o','BatchMode=yes','-o','ConnectTimeout=10','-o','StrictHostKeyChecking=yes','-p',str(port),'--',f'{user}@{host}']
+
+
+def ssh_run(host_cfg,cmd,run_fn=None,timeout=30):
     if type(cmd) is not str or not cmd.strip() or len(cmd)>1000 or '\0' in cmd:raise ValueError('invalid ssh command')
-    argv=['ssh','-o','BatchMode=yes','-o','ConnectTimeout=10','-o','StrictHostKeyChecking=yes','-p',str(port),f'{user}@{host}','--',cmd]
+    argv=ssh_argv(host_cfg)+[cmd]
     import subprocess
     fn=run_fn or subprocess.run
     p=fn(argv,input='',capture_output=True,text=True,timeout=timeout)

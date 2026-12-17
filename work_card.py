@@ -1,8 +1,13 @@
 """Telegram progress from structured events. Never render arguments or model text."""
 import inspect
+import json
+import os
+import random
 import re
+import stat
 import threading
 import time
+from pathlib import Path
 
 _MEDIA_LINE_RE = re.compile(r'(?m)^\s*MEDIA:\S+\s*$')
 
@@ -24,20 +29,87 @@ _LABELS = {
     'exec_command': '터미널 실행', 'tool_call': '도구 호출', 'tool_use': '도구 호출',
     'todowrite': '계획 정리', 'update_steps': '진행 단계 갱신',
     'write_stdin': '실행 결과 확인', 'manage_task': '백그라운드 작업 확인', 'ask_question': '질문 전달',
+    'terminal': '터미널 실행', 'skill_view': '스킬 확인', 'skill_manage': '스킬 저장',
+    'delegate_task': '하위 작업 위임', 'spawn_agent': '하위 작업 위임',
+    'search_files': '내용 검색', 'web_extract': '웹페이지 읽기', 'browser_exec': '브라우저 작업',
+    'vision_analyze': '이미지 확인', 'execute_code': '코드 실행', 'patch': '패치 적용',
 }
+
+_MAX_ROWS = 25
+# Hermes phrase keys map only to fixed display labels. Never interpolate a tool
+# name, command, path, ID or model response into a progress hint.
+_HINTS = {
+    'ssh': (('원격 연결', '원격 PC', '원격 파일 전송'), ('원격 작업을 진행하는 중…', '원격 응답을 기다리는 중…')),
+    'ffmpeg': (('미디어 처리',), ('미디어 파일을 처리하는 중…', '영상이나 소리를 다루는 중…')),
+    'service': (('서비스 관리',), ('서비스 명령을 실행하는 중…', '서비스 응답을 기다리는 중…')),
+    'git': (('Git 변경 사항 확인', 'Git 실행'), ('깃 명령을 실행하는 중…', '깃 작업을 진행하는 중…')),
+    'python': (('파이썬 실행',), ('파이썬 코드를 돌리는 중…', '파이썬 실행 결과를 기다리는 중…')),
+    'download': (('네트워크 요청',), ('서버 응답을 기다리는 중…', '네트워크 요청을 처리하는 중…')),
+    'files': (('파일 관리',), ('파일 작업을 진행하는 중…', '파일을 정리하는 중…')),
+    'look': (('파일 목록 확인', '폴더 확인', '파일 검색'), ('파일 목록을 훑어보는 중…', '필요한 파일을 찾는 중…')),
+    'read_file': (('파일 읽기', '코드 확인', '파일 구조 확인'), ('파일을 차근차근 읽는 중…', '파일 내용을 살펴보는 중…')),
+    'write_file': (('파일 저장',), ('파일에 내용을 담는 중…', '파일을 작성하는 중…')),
+    'patch': (('패치 적용', '파일 수정'), ('고칠 곳을 손보는 중…', '파일을 수정하는 중…')),
+    'search_files': (('내용 검색',), ('필요한 부분을 찾아보는 중…', '파일 속을 검색하는 중…')),
+    'web_search': (('웹 검색',), ('웹에서 자료를 찾는 중…', '검색 결과를 살펴보는 중…')),
+    'web_extract': (('웹페이지 읽기', '화면 읽기'), ('웹페이지를 읽는 중…', '페이지 내용을 살펴보는 중…')),
+    'browser_exec': (('브라우저 작업', '브라우저 이동', '웹페이지 열기'), ('브라우저에서 작업하는 중…', '웹페이지를 확인하는 중…')),
+    'vision_analyze': (('이미지 확인',), ('이미지를 살펴보는 중…', '그림을 들여다보는 중…')),
+    'skill': (('스킬 확인', '스킬 저장'), ('스킬을 살펴보는 중…', '스킬 내용을 확인하는 중…')),
+    'delegate_task': (('하위 작업 위임', '하위 작업 실행', '에이전트 협업'), ('일을 나눠서 처리하는 중…', '다른 에이전트와 작업하는 중…')),
+    'execute_code': (('코드 실행',), ('코드를 실행하는 중…', '실행 결과를 기다리는 중…')),
+    'terminal': (('터미널 실행',), ('터미널 명령을 실행하는 중…', '명령이 끝나길 기다리는 중…')),
+    'test': (('테스트 실행',), ('테스트를 돌려 보는 중…', '테스트 결과를 기다리는 중…')),
+}
+_HINT_KEYS = {title: key for key, (titles, _) in _HINTS.items() for title in titles}
+
+
+def _phrase_overrides(path):
+    """Take one bounded snapshot per card. A weekly refresh affects the next card."""
+    if path is None:
+        return {}
+    try:
+        path = Path(path)
+        if path.name != 'phrases.json' or path.resolve() != path:
+            return {}
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as src:
+            meta = os.fstat(src.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o022:
+                return {}
+            data = src.read(131073)
+        if len(data) > 131072:
+            return {}
+        obj = json.loads(data)
+    except (OSError, RuntimeError, ValueError):
+        return {}
+    groups = obj.get('phrases') if isinstance(obj, dict) else None
+    if not isinstance(groups, dict):
+        return {}
+    accepted = {}
+    for key, choices in groups.items():
+        if key not in _HINTS or not isinstance(choices, list):
+            continue
+        safe = tuple(dict.fromkeys(s.strip() for s in choices if isinstance(s, str)
+                                  and re.fullmatch(r'[가-힣][가-힣 ,!?]{6,43}…', s.strip())))
+        if len(safe) >= 7:
+            accepted[key] = safe
+    return accepted
 
 
 def label(name, command=''):
-    name = str(name).lower()
-    if name in ('bash', 'command_execution', 'run_command', 'exec_command'):
-        import re
+    name = str(name).lower().rsplit('__', 1)[-1]
+    if name in ('bash', 'command_execution', 'run_command', 'exec_command', 'terminal'):
         for pattern, title in (
             (r'pytest|unittest|offline\.sh|npm test', '테스트 실행'),
+            (r'ssh|scp|sftp', '원격 연결'), (r'ffmpeg|ffprobe', '미디어 처리'),
+            (r'systemctl|journalctl', '서비스 관리'),
             (r'git (?:status|diff|log)', 'Git 변경 사항 확인'),
+            (r'git', 'Git 실행'), (r'curl|wget', '네트워크 요청'),
+            (r'cp|mv|rm|copy-item|move-item', '파일 관리'),
             (r'rg|grep', '내용 검색'), (r'ls|find', '파일 목록 확인'),
             (r'cat|sed|head|tail', '파일 읽기'), (r'python3?', '파이썬 실행'),
         ):
-            if re.search(r'\b(?:' + pattern + r')\b', str(command)[:512]):
+            if re.search(r'\b(?:' + pattern + r')\b', str(command)[:512], re.I):
                 return title + ' (터미널)'
     return _LABELS.get(name, '도구 실행')
 
@@ -48,12 +120,14 @@ def elapsed(seconds):
 
 
 class WorkCard:
-    def __init__(self, update, tick_s=3.5, is_flooded=None):
+    def __init__(self, update, tick_s=3.5, is_flooded=None, phrase_file=None):
         self.start = time.monotonic()
         self.update = update
         self.tick_s = max(0.5, float(tick_s))
         self.is_flooded = is_flooded
         self.rows = {}
+        self._phrases = _phrase_overrides(phrase_file)
+        self._seed = random.getrandbits(32)
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.worker = None
@@ -155,7 +229,15 @@ class WorkCard:
             header += ' · ' + self.phase
         lines = []
         size = len(header)
-        for title, start, end, result in reversed(rows):
+        for index, (title, start, end, result) in enumerate(reversed(rows), 1):
+            if index > _MAX_ROWS:
+                lines.append(f'… 이전 {len(rows)-len(lines)}건 생략')
+                break
+            if not status and not result and index == 1:
+                key = _HINT_KEYS.get(title.removesuffix(' (터미널)'))
+                if key:
+                    choices = self._phrases.get(key, _HINTS[key][1])
+                    result = random.Random(self._seed + len(rows)).choice(choices)
             result = result or ('결과 미확인' if status else '진행 중')
             duration = '' if start is None else f' · {(end or now)-start:.1f}초'
             line = f'· {title} · {result}{duration}'
@@ -479,3 +561,67 @@ class DraftStreamer:
                 threading.Thread(target=self.delete_fn, args=(mid,), daemon=True).start()
             else:
                 self.delete_fn(mid)
+
+
+class ProgressMessages:
+    """Publish complete progress notes. Final text belongs to delivery alone."""
+    def __init__(self, send):
+        self.send = send
+        self.closed = False
+        self.last = None
+        self.reset_round()
+
+    def reset_round(self):
+        self.parts = []
+        self.item_id = None
+
+    def abort(self):
+        self.closed = True
+        self.reset_round()
+
+    def publish(self):
+        text = ''.join(self.parts).strip()
+        self.reset_round()
+        if not text or text == self.last or len(text) > 3800:
+            return
+        if (text.startswith(('{', '```json', '```relay-tool')) or
+                any(tag in text for tag in ('"relay_tool"', '[[audio_as_voice]]',
+                                             '[REMEMBER:', '[TEACH:', 'sandbox:')) or
+                _MEDIA_LINE_RE.search(text)):
+            return
+        if self.send(text) is not None:
+            self.last = text
+
+    def feed(self, ev):
+        if self.closed or not isinstance(ev, dict):
+            return
+        kind = ev.get('type')
+        item = ev.get('item')
+        if isinstance(item, dict) and kind in ('item.started', 'item.completed'):
+            if item.get('type') == 'agent_message':
+                ident = item.get('id')
+                if self.parts and (ident is None or ident != self.item_id):
+                    self.publish()
+                if kind == 'item.completed' and isinstance(item.get('text'), str):
+                    self.parts = [item['text']]
+                    self.item_id = ident
+                    if item.get('phase') == 'commentary':
+                        self.publish()
+            elif item.get('type') in ('command_execution', 'file_change', 'mcp_tool_call',
+                                      'web_search', 'collab_tool_call', 'dynamic_tool_call'):
+                self.publish()
+            return
+        step = ev.get('step_update')
+        if isinstance(step, dict):
+            if step.get('tool_name'):
+                self.publish()
+            elif step.get('step_type') == 'agent_response' and isinstance(step.get('text_delta'), str):
+                self.parts.append(step['text_delta'])
+        elif kind == 'content_block_start' and (ev.get('content_block') or {}).get('type') == 'tool_use':
+            self.publish()
+        elif isinstance(ev.get('delta'), dict) and isinstance(ev['delta'].get('text'), str):
+            self.parts.append(ev['delta']['text'])
+        elif kind == 'assistant' and isinstance(ev.get('message'), dict):
+            for part in ev['message'].get('content') or []:
+                if isinstance(part, dict) and part.get('type') == 'tool_use':
+                    self.publish()

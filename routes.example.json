@@ -24,6 +24,7 @@
   ],
   "peer_rooms": {},
   "limits": {},
+  "unlimited_rooms": [],
   "quota_providers": [],
   "browser_sites": {},
   "choices": [

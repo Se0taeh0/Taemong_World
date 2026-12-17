@@ -140,7 +140,8 @@ DASHBOARD_TOKEN=my-secret python3 dashboard.py --port 8787 --allow-control
 | `/model` | 현재 방의 AI 엔진/모델 변경 |
 | `/new` / `/reset` | 현재 방 세션 초기화 |
 | `/compact` | 현재 대화 요약 및 컨텍스트 압축 |
-| `/usage` | 토큰 사용량 및 연동 프로바이더 잔여 한도 조회 |
+| `/claude`, `/gpt`, `/gemini` | 이 방의 AI를 바로 전환 (예: `/claude opus`) |
+| `/usage` | 총 토큰 사용량 및 연동 프로바이더 잔여 한도 조회 |
 | `/memory` | 저장된 방 기억 조회 |
 | `/teach` / `/erase` | 방 전용 스킬/기억 저장 및 삭제 |
 | `/common` | 방 간 공유 컨텍스트 조회 및 설정 |

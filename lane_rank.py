@@ -27,15 +27,17 @@ def select(room, candidates, utilization):
     with _lock:
         stats = {lane: _recent.get((room, lane), (0, 0, 0)) for lane in candidates}
 
+    # A depleted quota or an active backoff is a veto, not a ranking hint.
+    eligible = [lane for lane in candidates if stats[lane][0] <= now
+                and (utilization or {}).get(lane, 0) < 1]
+
     def score(lane):
         until, mean, count = stats[lane]
         ratio = utilization.get(lane) if utilization else None
         return (
-            until > now,
-            ratio is not None and ratio >= 1,
             ratio is not None and ratio >= .9,
             ratio is None,
             mean if count >= 3 else 0,
         )
 
-    return min(candidates, key=score)
+    return min(eligible, key=score, default=None)

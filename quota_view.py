@@ -3,6 +3,7 @@ import datetime
 import json
 import math
 import os
+import re
 import stat
 import time
 
@@ -60,7 +61,7 @@ def format_quota(data_dir, conf, provider, acc, kst):
             base = f'{provider} 자체 추정 잔량'
         elif src in ('codex_session', 'claude_session'):
             base = f'{provider} 실제 구독 잔량 (최근 세션 기준)'
-        elif src in ('command', 'agy_cli'):
+        elif src in ('command', 'agy_cli', 'claude_cli'):
             base = f'{provider} 실제 구독 잔량'
         else:
             base = f'{provider} 구독 잔량'
@@ -76,6 +77,41 @@ def format_quota(data_dir, conf, provider, acc, kst):
         return f"{base} {pct:g}%" + (' (실제 구독 잔량 아님)' if src == 'local_budget' else '') + f' · {fmt_reset(reset)}'
     except Exception:
         return unknown
+
+
+def _quota_block(line):
+    provider, _, detail = line.partition(' ')
+    name = {'claude': 'Claude', 'codex': 'Codex', 'gemini': 'Gemini',
+            'agy': 'Gemini (AGY)'}.get(provider, provider)
+    if detail == '구독 잔량/초기화 미확인':
+        return f'{name} · 미확인'
+    # Keep the source and distinguish local estimates from subscription data.
+    detail = detail.replace(' (실제 구독 잔량 아님)', '')
+    # The report header already identifies the time zone.
+    detail = re.sub(r'초기화 [0-9]{4}-([0-9]{2})-([0-9]{2} [0-9]{2}:[0-9]{2}) KST',
+                    r'초기화 \1/\2', detail)
+    for window in ('5시간', '주간'):
+        detail = detail.replace(f' · {window} ', f'\n  {window} ')
+    return f'{name} · {detail}' if detail else name
+
+
+def format_usage(acc, rows, q_lines, delayed):
+    """Format the relay's daily token counts and independent quota snapshots."""
+    models = list(rows)
+    inputs = sum(row[1] for row in models)
+    outputs = sum(row[2] for row in models)
+    lines = [f'📊 오늘 사용량 · 계정 {acc} · KST',
+             f'총 {inputs + outputs:,} 토큰',
+             f'입력 {inputs:,} · 출력 {outputs:,}']
+    # Per-model counts stay in the usage table; the message shows totals only.
+    if not models:
+        lines.append('아직 집계된 사용량이 없어.')
+    if delayed:
+        lines.append('※ Codex·AGY는 작업 종료 후 집계돼.')
+    if q_lines:
+        lines.extend(['', '🔋 남은 한도'])
+        lines.extend(_quota_block(line) for line in q_lines)
+    return '\n'.join(lines)
 
 
 def read_quota_utilization(data_dir, engine, account):

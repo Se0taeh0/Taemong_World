@@ -75,14 +75,14 @@ class Integration(unittest.TestCase):
         r.CONF['limits']={'claude:sonnet':10}
         with patch.object(r,'claude_env',return_value={}),patch.object(r.subprocess,'run',return_value=Mock(returncode=0,stdout=json.dumps({'result':'done','usage':{'input_tokens':8,'output_tokens':2}}))):
             self.send('hello',-2,12);self.send('again',-2,12);self.send('/usage')
-        self.assertEqual(str(self.t.events).count('한도 도달'),1);self.assertIn('16/4',str(self.t.events));self.assertIn('editMessageText',str(self.t.events))
+        self.assertEqual(str(self.t.events).count('한도 도달'),1);self.assertIn('입력 16 · 출력 4',str(self.t.events));self.assertIn('editMessageText',str(self.t.events))
     def test_codex(self):
         def fake(argv,**kwargs):
             self.assertNotIn('NOTION_TOKEN',kwargs['env']);Path(argv[argv.index('-o')+1]).write_text('ok')
             return Mock(stdout=json.dumps({'type':'turn.completed','usage':{'input_tokens':12,'cached_input_tokens':3,'output_tokens':2}}))
         with patch.dict(os.environ,NOTION_TOKEN='dummy'),patch.object(r.subprocess,'run',fake):
             r.run_codex('-2:10','x',{'model':'demo'},'');self.send('/usage')
-        self.assertIn('codex:demo 12/2',str(self.t.events))
+        self.assertNotIn('codex:demo',str(self.t.events));self.assertEqual(r.DB.execute("select count(*) from usage where model='codex:demo'").fetchone()[0]>0,True);self.assertIn('입력 12 · 출력 2',str(self.t.events))
     def test_assets(self):
         for s in ('/memory key old','/memory key new','/memory key new','/teach demo procedure'):self.send(s,-2,30)
         with patch.object(r,'run_claude',return_value='done') as f:
@@ -95,8 +95,20 @@ class Integration(unittest.TestCase):
         self.assertFalse(r.clean_assets('x')['skill']);self.assertEqual(r.DB.execute('select count(*) from versions').fetchone()[0],1)
     def test_peers(self):
         with patch.object(r,'guest_answer',return_value='reply @evil') as f,patch.object(r,'run_claude') as owner:
-            for mid,uid,tid,text in [(1,33,617,'x'),(2,34,617,'@relaybot'),(3,33,618,'@relaybot'),(4,33,617,'@relaybot [relay:end]'),(5,33,617,'@relaybot'),(5,33,617,'@relaybot'),(6,33,617,'@relaybot')]:self.send(text,-2,tid,uid,True,mid)
-            f.assert_called_once();owner.assert_not_called();self.assertIn('@otherbot',str(self.t.events));self.assertNotIn('@evil',str(self.t.events))
+            for mid,uid,tid,text in [(1,33,617,'x'),(2,34,617,'@relaybot'),(3,33,618,'@relaybot'),(4,33,617,'@relaybot [relay:end]')]:
+                self.send(text,-2,tid,uid,True,mid)
+            f.assert_not_called()
+            for mid in (5,5):
+                self.send('@relaybot',-2,617,33,True,mid)
+            f.assert_called_once()
+            self.send('@relaybot',-2,617,33,True,6)
+            self.assertEqual(f.call_count,2)
+            owner.assert_not_called()
+            replies=[kw for method,kw in self.t.events if method=='sendMessage']
+            self.assertEqual([item['reply_to_message_id'] for item in replies],[5,6])
+            for item in replies:
+                self.assertTrue(item['text'].startswith('@otherbot '))
+                self.assertNotIn('@evil',item['text'])
     def test_share(self):
         with patch.object(r,'run_claude',return_value='not-forwarded') as f:
             self.send('uniqueSrc',-2,10);self.send('dest',-2,11)

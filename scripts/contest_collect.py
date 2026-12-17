@@ -673,15 +673,15 @@ _OTHERUNI_HOST = re.compile(r"(?!예시)[가-힣]{2,}(?:대학교|대학)")
 
 def drop_reason(it):
     t, h = it["title"], it.get("host") or ""
+    th = t + " " + h
+    if _OVERSEAS.search(th) and not re.search(r"korea|seoul|한국|서울|국내", t, re.I):
+        return "해외"
     if "univ" in it["src"] or "예시" in t or "예시" in h:
-        return None
+        return "행사·교육" if _EVENT.search(t) and not _CONTESTW.search(t) else None
     if _OTHERUNI_TITLE.search(t):
         return "타학교전용"
     if _OTHERUNI_HOST.search(h) and re.search(r"교내|재학생|학부생|학생\s*(?:전용|대상)", t):
         return "타학교전용"
-    th = t + " " + h
-    if _OVERSEAS.search(th) and not re.search(r"korea|seoul|한국|서울|국내", th, re.I):
-        return "해외"
     if not _HANGUL.search(th) and not _KOREA.search(th) and not re.search(r"hack:?on|AI Builders|dev korea|해커온", th, re.I):
         return "해외"
     if _EVENT.search(t) and not _CONTESTW.search(t):

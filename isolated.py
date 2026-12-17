@@ -46,7 +46,10 @@ def main():
                         raise PermissionError(src)
                     shutil.copyfile(src, root/src.relative_to(base))
             env = dict(HOME=folder, TMPDIR=folder, PATH='/usr/bin:/bin')
-            if subprocess.run(['/usr/bin/python3', '-I', '-B', test.name], cwd=root,
+            # Discovery adds only the isolated copy to sys.path under -I. Suites
+            # without a __main__ block otherwise exit successfully with zero tests.
+            if subprocess.run(['/usr/bin/python3', '-I', '-B', '-m', 'unittest',
+                               'discover', '-s', '.', '-p', test.name], cwd=root,
                               env=env, timeout=120).returncode:
                 failed.append(test.name)
     if failed:

@@ -72,7 +72,9 @@ def inspect_file(r,key,name):
         return text
 
 def check_file(r,key,name):
-    text=inspect_file(r,key,name)
+    return check_text(name,inspect_file(r,key,name))
+
+def check_text(name,text):
     if name.endswith('.py'):
         ast.parse(text);return 'Python 구문 확인 완료 · 실행 안 함'
     if name.endswith('.json'):

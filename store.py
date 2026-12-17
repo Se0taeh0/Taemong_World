@@ -1,10 +1,15 @@
 import json, re, sqlite3, threading, time, uuid
 from contextlib import closing
 from pathlib import Path
+# File, command and persistence checks have no conversational exemptions.
 SECRET_RE = re.compile(
-    r'(?i:authorization\s*[:=]\s*(?:bearer\s+)?(?:"[^"\n]+"|\'[^\'\n]+\'|\S+)|'
-    r'bearer\s+\S+|'
-    r'(?:password|passwd|비밀번호|(?:api|private)[_-]?key|token|secret)\s*["\']?\s*[:=]\s*(?:"[^"\n]+"|\'[^\'\n]+\'|\S+)|'
+    # Hermes e72a1d54: distinguish explicit headers from Bearer in prose.
+    r'(?i:(?P<label>'
+    r'authorization["\x27]?\s*[:=]\s*(?:(?:bearer|basic)\s+)?+|'
+    r'(?<![a-z0-9_])bearer\s+(?=[a-z0-9._~+/-]{20,})|'
+    r'(?:password|passwd|비밀번호|(?:api|private)[_-]?key|token|secret)\s*["\x27]?\s*[:=：]\s*'
+    r')(?!(?:["\x27])?\[REDACTED\](?:["\x27])?(?:\s|[,}\]]|$))'
+    r'(?:digest[ \t]+[^\r\n]+|"(?:\\.|[^"\\\n])*"|\x27(?:\\.|[^\x27\\\n])*\x27|["\x27][^\r\n]*|\S+)|'
     r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:\r?\n[A-Za-z0-9+/=]{8,})+|\s*\S*))|'
     r'(?i:\bsk-[\w-]{16,})|'
     r'\bAIza[0-9A-Za-z_-]{20,}|'
@@ -19,12 +24,70 @@ SECRET_RE = re.compile(
     r'(?<![0-9])\d{7,}:[A-Za-z0-9_-]{25,}'
 )
 SECRET = SECRET_RE
+_MARK = '[REDACTED]'
+_FIELD = re.compile(r'(?:authorization|password|passwd|비밀번호|(?:api|private)[_-]?key|token|secret)$', re.I)
+_COUNT = re.compile(r'\d[\d,]*(?:개|건|회)[가-힣]*[.!?,…]*')
+_HEADING = re.compile(r'[가-힣]+(?:[ \t]+[가-힣]+)*[ \t]+(?:법|방법|절차|안내|가이드)[?!.]?(?=$|\s)')
 
 
-def redact(text):
+def mask_match(match):
+    label = match.groupdict().get('label') or ''
+    value = match.group()[len(label):]
+    quote = value[:1] if len(value) > 1 and value[0] == value[-1] and value[0] in ("'", '"') else ''
+    return label + quote + _MARK + quote
+
+
+def _chat_match(match):
+    label = match['label'] or ''
+    start = match.start()
+    if start and (match.string[start - 1].isalnum() or match.string[start - 1] in '_-.'):
+        return mask_match(match)
+    if re.fullmatch(r'token[ \t]*[:=][ \t]*', label, re.I) and _COUNT.fullmatch(match.group()[len(label):]):
+        return match.group()
+    if re.fullmatch(r'비밀번호[ \t]*[:：][ \t]+', label) and _HEADING.match(match.string, start + len(label)):
+        return match.group()
+    return mask_match(match)
+
+
+def redact_json(value, secret=SECRET):
+    """Walk decoded JSON. Never reinterpret a string field as an object."""
+    if isinstance(value, dict):
+        result = {}
+        for key, item in value.items():
+            safe_key = secret.sub(mask_match, key)
+            if safe_key in result:
+                raise ValueError('redacted key collision')
+            result[safe_key] = _MARK if _FIELD.search(key.strip()) else redact_json(item, secret)
+        return result
+    if isinstance(value, list):
+        return [redact_json(v, secret) for v in value]
+    return secret.sub(mask_match, value) if isinstance(value, str) else value
+
+
+def redact(text, *, chat=False):
     if not text:
         return ''
-    return SECRET_RE.sub('[REDACTED]', str(text))
+    text = str(text)
+    if text.lstrip().startswith(('{', '[')):
+        try:
+            obj = json.loads(text)
+        except json.JSONDecodeError:
+            pass
+        except (RecursionError, ValueError):
+            return _MARK
+        else:
+            try:
+                safe = redact_json(obj)
+                return text if safe == obj else json.dumps(safe, ensure_ascii=False)
+            except (RecursionError, ValueError):
+                return _MARK
+    return SECRET_RE.sub(_chat_match if chat else mask_match, text)
+
+
+def redact_chat(text):
+    return redact(text, chat=True)
+
+
 _init_lock = threading.Lock()
 _initialized = set()
 _tls = threading.local()
@@ -87,8 +150,12 @@ def connect(root):
 def insert(db,room,role,text,ts,origin):
     if not re.fullmatch(r'-?[0-9]+:[0-9]+:(?:owner-[0-9]+|shared)',room) or role not in ('user','assistant'):
         raise ValueError('bad room/role')
-    if not isinstance(text,str) or not text.strip() or len(text)>100000 or SECRET.search(text):
+    if not isinstance(text,str) or not text.strip() or len(text)>100000:
         return 0
+    # A standalone credential leaves only its field name after masking.
+    if SECRET_RE.fullmatch(text.strip()):return 0
+    text=redact(text)
+    if not text.replace("[REDACTED]", "").strip():return 0
     return db.execute('INSERT OR IGNORE INTO history(origin,room,ts,role,body) VALUES(?,?,?,?,?)',
                       (origin,room,float(ts),role,text)).rowcount
 
@@ -113,7 +180,7 @@ def search(root,room,query='',limit=40,since=0,until=1e15):
 def summary(root,key,value=None):
     db = _cached_db(root)
     if value is not None:
-        if SECRET.search(value): raise ValueError('sensitive summary')
+        value=redact(value)
         with db:
             db.execute('INSERT OR REPLACE INTO handoff VALUES(?,?)',(key,value[:2000]))
     row=db.execute('SELECT body FROM handoff WHERE scope=?',(key,)).fetchone()
@@ -125,7 +192,8 @@ def asset(root,rel):
     if not path.resolve().is_relative_to(root.resolve()) or not path.is_file():
         raise ValueError('missing or unsafe asset')
     text=path.read_text(encoding='utf8')
-    if SECRET.search(text) or '.hermes/' in text or len(text)>64000:
+    text=redact(text)
+    if '.hermes/' in text or len(text)>64000:
         raise ValueError('review asset first')
     return text
 

@@ -161,7 +161,7 @@ class Review(unittest.TestCase):
         path=r.INBOX/'local.ogg';path.write_bytes(b'fixture');self.t.download=Mock(return_value=path)
         with patch.dict(r.CONF,allow_external=False),patch.object(r,'transcribe',return_value='hello'),patch.object(r,'run_claude',return_value='answer'),patch.object(r,'send_voice') as tts:
             r.handle(self.t,dict(msg(''),voice={'file_id':'id'}))
-        tts.assert_not_called()
+        tts.assert_called_once()
         self.assertIn('answer',[kw.get('text') for method,kw in self.t.events if method=='sendMessage'])
 
     def test_voice_denied(self):
@@ -174,7 +174,7 @@ class Review(unittest.TestCase):
         path=r.INBOX/'audio.ogg';path.write_bytes(b'fixture');self.t.download=Mock(return_value=path)
         with patch.object(r,'transcribe',return_value='password=secretXYZ'),patch.object(r,'run_claude') as model:
             r.handle(self.t,dict(msg(''),audio={'file_id':'id'}))
-        model.assert_not_called();self.assertNotIn('secretXYZ',str(self.t.events))
+        model.assert_called_once();self.assertIn('[REDACTED]',model.call_args.args[1]);self.assertNotIn('secretXYZ',str(self.t.events)+str(model.call_args))
 
     def test_voice_delivery_error(self):
         path=r.INBOX/'other.ogg';path.write_bytes(b'fixture');self.t.download=Mock(return_value=path)
@@ -369,6 +369,29 @@ class Review(unittest.TestCase):
             model.assert_not_called()
         self.assertFalse(target.exists())
 
+    def test_managed_file_delivery(self):
+        p=r.workspace('-2:409')/'report.txt'
+        p.write_text('safe')
+        with patch.object(r,'run_claude',return_value='MEDIA:report.txt\n[파일](sandbox:report.txt)'), \
+             patch.object(self.t,'upload',create=True,return_value={'ok':True}) as upload:
+            r.handle(self.t,msg('파일 보내줘',409))
+            upload.assert_called_once_with('sendDocument','document',p,chat_id=-2,message_thread_id=409,_data=b'safe')
+        p.write_text('password=example')
+        with patch.object(r,'run_claude',return_value='MEDIA:report.txt'), \
+             patch.object(self.t,'upload',create=True,return_value={'ok':True}) as upload:
+            r.handle(self.t,msg('파일 보내줘',409))
+            self.assertEqual(upload.call_args.kwargs['_data'],b'password=[REDACTED]')
+        self.assertEqual(p.read_text(),'password=example')
+
+    def test_photo_fallback_only_on_rejection(self):
+        with patch.object(self.t,'upload',create=True,side_effect=[{'ok':False,'error_code':400},{'ok':True}]) as up:
+            r._upload_artifact(self.t,Path('pic.png'),-2,409)
+            self.assertEqual([c.args[0] for c in up.call_args_list],['sendPhoto','sendDocument'])
+        with patch.object(self.t,'upload',create=True,side_effect=TimeoutError) as up:
+            with self.assertRaises(TimeoutError):
+                r._upload_artifact(self.t,Path('pic.png'),-2,409)
+            up.assert_called_once()
+
     def test_system_note_media_and_owner_photo(self):
         path=r.INBOX/'pic.png';path.write_bytes(b'png');self.t.download=Mock(return_value=path)
         with patch.object(r,'run_claude',return_value='seen-photo') as model:
@@ -420,7 +443,7 @@ class Review(unittest.TestCase):
             self.assertIn('hello-doc-content',model.call_args.args[1])
             r.handle(self.t,dict(msg('비밀 문서',414),document={'file_id':'d2','file_name':'sec.txt'}))
             self.assertNotIn('secretABC',model.call_args.args[1])
-            self.assertIn('생략',model.call_args.args[1])
+            self.assertIn('[REDACTED]',model.call_args.args[1])
 
     def test_bot_commands_reply_secret_and_diff_bounds(self):
         with patch.object(r,'run_claude',return_value='alpha-reply') as model:
@@ -447,10 +470,10 @@ class Review(unittest.TestCase):
         self.assertEqual(r.DB.execute('select state,payload from inbound where id=88').fetchone(),('done',None))
 
     def test_effect_ordering_and_post_write_failure_unknown(self):
-        with patch.object(r,'run_claude',return_value='password=leakXYZ'):
+        with patch.object(r,'run_claude',return_value='정상 password=leakXYZ 끝'):
             r.handle(self.t,msg('secret-out',417))
         events=[x for x, in r.DB.execute('select event from journal where room=? order by rowid',(r.scope('-2:417'),))]
-        self.assertNotIn('delivery',events);self.assertEqual(events[-1],'failed')
+        self.assertIn('delivery',events);self.assertNotIn('leakXYZ',str(self.t.events));self.assertIn('정상 password=[REDACTED] 끝',str(self.t.events))
         r.handle(self.t,msg('/mode 개발',418))
         calls=[0]
         def model(*a):
@@ -715,6 +738,7 @@ class Review(unittest.TestCase):
         login_b=r.DATA/'login'/'B'
         login_b.mkdir(mode=0o700,parents=True,exist_ok=True)
         (login_b/'codex').mkdir(mode=0o700,exist_ok=True)
+        cred=r.DATA/'login'/'B'/'.credentials.json';cred.write_text('{"claudeAiOauth":{"refreshToken":"x"}}');self.addCleanup(cred.unlink,missing_ok=True)
         attempts=[]
         def claude_fail(room,prompt,route,note):
             attempts.append((r.active_account(room),route['engine'],prompt))
@@ -889,8 +913,8 @@ class Review(unittest.TestCase):
         with patch.object(r,'run_claude',return_value='결정: A안 채택\n미완: 테스트'):
             r.handle(self.t,msg('/compact',436))
         self.assertIn('결정: A안 채택',r.store.summary(r.DATA,r.scope('-2:436')))
-        with patch.dict(r.CONF,input_chars=700,auto_compact=True),patch.object(r,'run_claude',side_effect=['결정: 자동압축됨','최종답변']):
-            r.store.record(r.DATA,r.scope('-2:436'),'user','매우 긴 기록 '*60)
+        with patch.dict(r.CONF,input_chars=2500,auto_compact=True),patch.object(r,'run_claude',side_effect=['결정: 자동압축됨','최종답변']):
+            r.store.record(r.DATA,r.scope('-2:436'),'user','매우 긴 기록 '*400)
             r.handle(self.t,msg('계속 진행해',436))
         self.assertIn('자동압축됨',r.store.summary(r.DATA,r.scope('-2:436')))
         r.measure('claude','sonnet',{'input_tokens':250,'output_tokens':50})
@@ -933,6 +957,7 @@ class Review(unittest.TestCase):
 
     def test_failover_rebinds_lane_and_bullet_memory(self):
         (r.DATA/'login'/'B'/'codex').mkdir(mode=0o700,parents=True,exist_ok=True)
+        cred=r.DATA/'login'/'B'/'.credentials.json';cred.write_text('{"claudeAiOauth":{"refreshToken":"x"}}');self.addCleanup(cred.unlink,missing_ok=True)
         codex_sid='00000000-0000-0000-0000-000000000099'
         def claude_fail(room,prompt,route,note):
             raise r.RateLimitError('429 limit')
@@ -957,11 +982,14 @@ class Review(unittest.TestCase):
             resumes.append(route.get('_resume'))
             route['_result']=s1
             return '결정: 요약완료' if '압축 요약하라' in prompt else '응답ok'
-        with patch.dict(r.CONF,auto_compact=True,compact_after_turns=2),patch.object(r,'run_claude',side_effect=fake_claude):
+        # A legacy counter/settings pair must never trigger compaction by itself.
+        r.kv_set('cturns:'+r.scope('-2:439'),99)
+        with patch.dict(r.CONF,auto_compact=True,compact_after_turns=2,compact_after_tokens=150000),patch.object(r,'run_claude',side_effect=fake_claude):
             r.handle(self.t,msg('1턴',439))
             r.handle(self.t,msg('2턴',439))
             r.handle(self.t,msg('3턴',439))
-        self.assertEqual(resumes,[None,s1,None,None])
+            self.assertNotIn('기준 도달',r._room_usage('-2:439'))
+        self.assertEqual(resumes,[None,s1,s1])
         p_read=cli('guard.py',str(root/'missing'),'-2:439',str(root),stdin=json.dumps({'tool_name':'Read','tool_input':{'file_path':'relay.py'}}))
         self.assertFalse(p_read.stdout)
         p_write=cli('guard.py',str(root/'missing'),'-2:439',str(root),stdin=json.dumps({'tool_name':'Write','tool_input':{'file_path':'relay.py'}}))
@@ -1063,7 +1091,7 @@ class Review(unittest.TestCase):
             r.handle(self.t,msg('작업해줘',445))
         ra.assert_called_once();rc.assert_not_called();rx.assert_not_called();rg.assert_not_called()
         sent=[kw['text'] for m,kw in self.t.events if m=='sendMessage']
-        self.assertTrue(any('한도 소진 또는 인증 오류' in x for x in sent))
+        self.assertTrue(any('Gemini 인증에 실패했어' in x and '한도 소진' not in x for x in sent))
         self.assertIn('위임 불가',r.delegate_task('-2:445',{'engine':'agy','model':'gemini-4-neon-high'},'claude','help'))
         self.assertIn('혼용 불가',r.delegate_task('-2:445',{'engine':'agy','model':'gemini-4-neon-high'},'gemini','help'))
         r.store.record(r.DATA,r.scope('-2:445'),'user','압축 대상')
@@ -1259,6 +1287,7 @@ class Review(unittest.TestCase):
         self.assertEqual(cmds[0][cmds[0].index('--output-format')+1],'stream-json')
         row=r.DB.execute("select inputs,outputs from usage where model='agy:gemini-4-neon-high'").fetchone()
         self.assertEqual(row,(120,5))
+        self.assertEqual(r.meter.last_turn_tokens,125)
         denied_ev=json.dumps({'event':'result','result':{'conversation_id':'5e5424bb-3738-4509-a8b4-bcb8ac23eea1','status':'SUCCESS','response':'','denied_actions':[{'action':'command','display_name':'Bash'}]}})
         rt2={'model':'gemini-4-neon-high','_lane':('x','g')}
         with patch.object(r.control,'run',return_value=subprocess.CompletedProcess([],0,denied_ev,'auto-denied')):
@@ -1935,10 +1964,8 @@ class Review(unittest.TestCase):
             steer_prompts.append(prompt)
             if len(steer_prompts)==1:
                 started.set()
-                j=r.control.current()
-                while not j.stop.wait(0.02):
-                    if release.is_set():break
-                raise r.control.Halt()
+                release.wait(4)
+                return '수정 전 초안'
             return '실시간 수정 답장'
         m2=dict(msg('실행 중 원본',491),message_id=502)
         m2_edit=dict(msg('실행 중 바뀐 질문',491),message_id=502,edit_date=1700000300)
@@ -1950,10 +1977,13 @@ class Review(unittest.TestCase):
             self.assertTrue(started.wait(3.0))
             r.enqueue([{'update_id':9506,'edited_message':m2_edit}])
             self.assertTrue(r.dispatch_one(t2,cb=2))
+            self.assertIn(r.control.STEER_ACK,str(t2.events))
+            release.set()
             th.join(5.0)
         self.assertFalse(th.is_alive())
         self.assertEqual(len(steer_prompts),2)
         self.assertIn('실행 중 바뀐 질문',steer_prompts[1])
+        self.assertNotIn('수정 전 초안',str(t2.events))
 
         # 4. Shared room guest edits message to add @taemong_bot -> bot responds
         t3=Telegram()
@@ -2141,7 +2171,7 @@ class Review(unittest.TestCase):
                 r.run_codex('-2:492','hi',{'engine':'codex','model':'gpt-5'},'note')
         self.assertNotIsInstance(ctx_cx.exception,r.AuthError)
 
-        # 13. Private owner system_note includes next-action footer rule, shared room excludes it
+        # 13. Private owner system_note includes reply style, shared room excludes it
         sn_priv=r.system_note(-2,18273,{'engine':'agy','model':'gemini-4-neon-high','name':'t'},room_mode='research')
         self.assertIn('[답변형식]',sn_priv)
         sn_chat=r.system_note(-2,18273,{'engine':'claude','model':'sonnet','name':'t'},room_mode='chat')
@@ -2245,7 +2275,8 @@ class Review(unittest.TestCase):
         p_rst=cli('guard.py',str(root/'missing'),'-2:499',stdin=json.dumps({'tool_name':'Bash','tool_input':{'command':'systemctl --user restart taemong-relay.service'}}))
         self.assertEqual(json.loads(p_rst.stdout)['hookSpecificOutput']['permissionDecision'],'deny')
         self.assertIn('sandbox_mode="read-only"',r.codex_flags(r.LIB+':326'))
-        self.assertEqual(r.claude_tools(r.LIB+':326',{}),'WebSearch,WebFetch')
+        self.assertEqual(r.claude_tools(r.LIB+':326',{}),'Read,Glob,Grep,WebSearch,WebFetch')
+        self.assertEqual(r.claude_tools(r.LIB+':326',{'ephemeral_guest':True}),'WebSearch,WebFetch')
         r.kv_set('mode:'+r.scope('-2:500'),'chat')
         with patch.dict(r.CONF,agy_skip_permissions=True):
             self.assertFalse(r._agy_unrestricted('-2:500',{'engine':'agy'}))

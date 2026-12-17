@@ -3,6 +3,7 @@ import os, re, threading, subprocess, time, signal, json, uuid, selectors, codec
 from collections import Counter
 import edits
 
+STEER_ACK='↪️ 현재 실행 방향을 바꿨어요. 수정 사항에 맞춰 조정할게요.'
 FAST={'/stop','/cancel','/steer','/status','/jobs'}
 MODES={'대화':'chat','조사':'research','설계':'design','개발':'develop','검증':'verify','자율':'auto','자율실행':'auto'}
 TOOLS={'chat':set(),'research':{'inspect'},'design':set(),'develop':{'inspect','write','check'},'verify':{'inspect','check'},'auto':{'inspect','write','check'}}
@@ -79,7 +80,7 @@ def intake(u):
         ajob=active.get(akey) if akey else None
         new_txt=(msg.get('text') or msg.get('caption') or '').strip()
         if (ajob and ajob.model and new_txt and not new_txt.startswith('/')
-                and len(new_txt)<=2000 and not r.SECRET.search(new_txt)):
+                and len(new_txt)<=2000 and r.redact_chat(new_txt)==new_txt):
             db.execute('update inbound set cb=2 where id=?',(uid,))
             db.execute('insert or replace into controls values(?,?)',(uid,akey[1]))
             return
@@ -88,7 +89,7 @@ def intake(u):
         new_txt=(msg.get('text') or msg.get('caption') or '').strip()
         has_media=any(msg.get(k) for k in ('photo','document','audio','voice','video'))
         if (new_txt and not new_txt.startswith('/') and not has_media
-                and len(new_txt)<=2000 and not r.SECRET.search(new_txt)):
+                and len(new_txt)<=2000 and r.redact_chat(new_txt)==new_txt):
             running=[k for k,j in list(active.items()) if k[0]==sc and j.model and not j.stop.is_set()]
             if running:
                 target_n=max(k[1] for k in running)
@@ -165,15 +166,15 @@ def report(scope,arg):
         lines.append(f'#{n} '+(mode+" " if mode else "")+ '→'.join(LABEL[e] for e in reversed(history)))
     return '\n'.join(lines)
 
-def fast(room,op,arg,uid):
+def fast(room,op,arg,uid,*,tag=''):
     scope=r.scope(room)
     if op=='/status':
         chat,tid=map(int,room.split(':'))
         rt=r.route_for(chat,tid)
         disp_mod=rt['model']
         if rt.get('engine')=='agy' and hasattr(r,'_resolve_agy'):
-            disp_mod,_=r._resolve_agy(disp_mod,rt)
-        eff=r.global_reasoning() if hasattr(r,'global_reasoning') else ''
+            disp_mod,_=r._resolve_agy(disp_mod,rt,room)
+        eff=r.room_reasoning(room)
         eff_tag=f' · 추론 {eff}' if eff else ''
         sid=r.db_get_session(room,rt['engine']) or '없음'
         pending_tag=' · 재시작 대기 중' if getattr(r,'_is_restart_pending',lambda:False)() else ''
@@ -192,14 +193,15 @@ def fast(room,op,arg,uid):
         job=active.get(key)
         if op=='/steer':
             arg=re.sub(r'^#?[0-9]+(?:\s+|$)','',arg).strip()
-            if not job or not job.model or row[0]!='running' or arg.startswith('#') or not arg or len(arg)>2000 or r.SECRET.search(arg):return '수정 불가 · 실행 중인 텍스트 작업만 가능'
-            job.revise=arg
+            if not job or not job.model or job.stop.is_set() or row[0]!='running' or (not tag and arg.startswith('#')) or not arg or len(arg)>2000 or r.redact_chat(arg)!=arg:return '수정 불가 · 실행 중인 텍스트 작업만 가능'
+            job.pending_steers.append(f'{tag} {arg}' if tag else arg)
+            return STEER_ACK
         if row[0]=='queued':
             event(key,'cancelled')
             db.execute("update inbound set state='done',payload=null,finished=? where id=?",(time.time(),row[1]))
             return f'#{n} 대기 취소'
         if not job:return '대상 없음'
-        if op!='/steer':job.revise=None
+        job.pending_steers.clear()
         event(key,'stopping');job.stop.set()
         if job.gate:job.gate.set()
         return f'#{n} 중단 요청 · 안전 종료 확인 후 처리'
@@ -209,7 +211,7 @@ class Uncertain(Exception):pass
 
 class Job:
     def __init__(self,key):
-        self.key=key;self.stop=threading.Event();self.revise=None;self.model=False
+        self.key=key;self.stop=threading.Event();self.pending_steers=[];self.model=False
         self.gate=None;self.effect=False;self.end=None;self.token_exceeded=False;self.stamps={}
     def step(self,state):
         with lock,db:
@@ -336,7 +338,7 @@ def execute(tg,msg,room,j):
         if wanted not in TOOLS or str(chat)==r.LIB:raise PermissionError()
         r.db_clear_session(room);r.kv_set('mode:'+j.key[0],wanted);send('모드 '+wanted);return
     media_kinds=[k for k in ('document','video','photo','voice','audio') if msg.get(k)]
-    if len(media_kinds)>1 or (media_kinds and (str(chat)==r.LIB or op.startswith('/'))):raise PermissionError()
+    if len(media_kinds)>1 or (media_kinds and op.startswith('/')):raise PermissionError()
     if msg.get('voice') or msg.get('audio'):
         return r.original_handle(tg,msg)
     if op in ('/deploy','/shell','/bash','/exec','/push','/publish'):raise PermissionError()
@@ -357,16 +359,15 @@ def handle(tg,msg):
                     db.execute('delete from controls where uid=?',(uid,))
                 return
             n=crow[0]
-            new_txt=(msg.get('text') or msg.get('caption') or '').strip()[:1980]
+            new_txt=(msg.get('text') or msg.get('caption') or '').strip()
             tag='(수정된 메시지)' if msg.get('_edited') else '(추가 지시)'
-            result=fast(room,'/steer',f'#{n} {tag} {new_txt}',uid)
-            if '중단 요청' in result:
+            result=fast(room,'/steer',f'#{n} {new_txt}',uid,tag=tag)
+            if result==STEER_ACK:
                 r.effect()
                 if msg.get('_edited'):
                     r._check_msg_dedup(room,msg)
                 chat,tid=map(int,room.split(':'))
-                prefix='✏️ 수정 반영 중… (' if msg.get('_edited') else '💬 추가 지시 반영 중… ('
-                tg.call('sendMessage',chat_id=chat,message_thread_id=tid or None,text=prefix+result+')',_to=4)
+                tg.call('sendMessage',chat_id=chat,message_thread_id=tid or None,text=result,_to=4)
                 return
             # Original task already finished/unsteerable before fast worker ran:
             # Never run a full model turn on the single cb=2 fast lane; re-queue to cb=0.
@@ -407,7 +408,12 @@ def handle(tg,msg):
         try:
             barrier=r.kv_get('erased:'+key[0])
             if uid is not None and barrier and uid<=int(barrier):raise Halt()
-            if r.SECRET.search(msg.get('text') or msg.get('caption') or ''):raise PermissionError()
+            if not parse(msg)[0].startswith('/'):
+                msg=dict(msg)
+                for field in ('text','caption'):
+                    if msg.get(field):msg[field]=r.redact_chat(msg[field])
+            elif r.SECRET.search(msg.get('text') or msg.get('caption') or ''):
+                raise PermissionError()
             execute(tg,msg,room,j)
             j.done(j.end or ('unknown' if j.effect and j.stop.is_set() else 'cancelled' if j.stop.is_set() else 'success'))
         except Halt:j.done('unknown' if j.effect else 'cancelled')

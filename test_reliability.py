@@ -15,6 +15,14 @@ class Reliability(unittest.TestCase):
         self.addCleanup(setattr,r.meter,'update',None)
         self.t=Telegram()
 
+    def test_plain_topic_message(self):
+        request=msg('/search example')
+        with patch.object(r,'history',return_value='example'), patch.object(r,'_check_msg_dedup',return_value=False):
+            r.process(self.t,request,True)
+        sent=self.t.events[-1][1]
+        self.assertEqual(sent['message_thread_id'],request['message_thread_id'])
+        self.assertIsNone(sent.get('reply_to_message_id'))
+
     def test_bridge_edit_617(self):
         raw=dict(chat_id=-2,thread_id=617,user_id=1,message_id=812,text='first')
         edit=dict(raw,text='second',edit_date=123)
