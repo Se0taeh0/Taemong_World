@@ -77,8 +77,8 @@
 ## 빠른 시작 (3분 설치)
 
 ```bash
-git clone https://github.com/Se0taeh0/telegram-agent-relay.git
-cd telegram-agent-relay
+git clone https://github.com/Se0taeh0/Taemong_World.git
+cd Taemong_World
 chmod +x setup.sh
 ./setup.sh
 ```
