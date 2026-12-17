@@ -22,8 +22,9 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 _BASE_DIR = str(pathlib.Path(__file__).resolve().parent)
-if _BASE_DIR not in sys.path:
-    sys.path.insert(0, _BASE_DIR)
+_CORE_DIR = os.path.join(_BASE_DIR, 'core')
+if _CORE_DIR not in sys.path:
+    sys.path.insert(0, _CORE_DIR)
 from store import SECRET_RE, redact  # noqa: E402
 
 KST = datetime.timezone(datetime.timedelta(hours=9))

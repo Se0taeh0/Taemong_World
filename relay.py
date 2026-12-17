@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 BASE = Path(__file__).resolve().parent
 HOME = Path.home()
-sys.path.insert(0,str(BASE))
+sys.path[:0]=[str(BASE/'core'),str(BASE)]
 import relay_media, media_actions, live_codex
 import profile_sync, room_access
 import store, edits, quota_view, model_catalog, adapters, handoff_store, lane_rank, memory_rank
@@ -287,7 +287,7 @@ guard_lock = threading.Lock()
 
 
 def hook_settings(room):
-    cmd = shlex.join(['/usr/bin/python3','-I','-B',str(BASE/'guard.py'),str(SOCK),room])
+    cmd = shlex.join(['/usr/bin/python3','-I','-B',str(BASE/'core/guard.py'),str(SOCK),room])
     cmd += ' || exit 2'
     return {'hooks':{'PreToolUse':[{'matcher':'^Bash$','hooks':[{'type':'command','command':cmd,'timeout':630}]}]}}
 
@@ -717,7 +717,7 @@ def run_claude(room, prompt, route, note, on_chunk=None):
     tools=claude_tools(room,route)
     cwd=work_dir(room,route)
     settings=hook_settings(room)
-    guard=shlex.join(['/usr/bin/python3','-I','-B',str(BASE/'guard.py'),str(SOCK),room,str(cwd)])
+    guard=shlex.join(['/usr/bin/python3','-I','-B',str(BASE/'core/guard.py'),str(SOCK),room,str(cwd)])
     settings['hooks']['PreToolUse'].append({'matcher':'^(Read|Write|Edit|Glob|Grep)$',
         'hooks':[{'type':'command','command':guard+' || exit 2','timeout':630}]})
     imgs=[Path(p) for p in route.get('_images',())[:4] if Path(p).is_file() and Path(p).resolve().is_relative_to(workspace(room)) and Path(p).stat().st_size<=3500000]
@@ -1905,7 +1905,7 @@ def send_voice(tg,chat,tid,reply,path=None,text=None):
         if path is None:
             if CONF.get('allow_external') is not True or CONF.get('tts_backend','local')!='edge':
                 path=Path(d)/'speech.wav'
-                subprocess.run([PY,'-I','-B',str(BASE/'local_voice.py'),str(path)],input=text[:1200],
+                subprocess.run([PY,'-I','-B',str(BASE/'core/local_voice.py'),str(path)],input=text[:1200],
                     env={'PATH':PATH_ENV},text=True,capture_output=True,timeout=60,check=True)
         if path is None:
             path=Path(d)/'speech.mp3'

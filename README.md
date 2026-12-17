@@ -22,18 +22,18 @@ You only need **any one** of the following CLIs installed and signed in on your 
 
 - **Multi-Engine Switching & Rate-Limit Failover**: Works with 1 CLI out of the box. When 2+ CLIs (or A/B accounts) are configured, switch per room via `/model` and automatically fail over on rate limits using synced remaining quota, configured usage limits, cooldowns, and observed latency.
 - **Built-In Lightweight Web Dashboard**: Zero-dependency web UI (`dashboard.py`) showing live service health, provider quota gauges, room/task status, daily SVG usage charts, memory/history search, cron history, and logs (read-only SQLite access).
-- **Topic-Isolated Sessions & Workspaces**: Every Telegram forum topic gets its own persistent conversation history, memory, skills, model selection, and isolated file workspace (`edits.py`).
-- **Cross-Room Memory & Search**: SQLite (WAL) history + FTS5 cross-room handoff ledger (`handoff_store.py`) + Korean-aware TF-IDF recall (`memory_rank.py`) + automatic turn compaction.
+- **Topic-Isolated Sessions & Workspaces**: Every Telegram forum topic gets its own persistent conversation history, memory, skills, model selection, and isolated file workspace (`core/edits.py`).
+- **Cross-Room Memory & Search**: SQLite (WAL) history + FTS5 cross-room handoff ledger (`core/handoff_store.py`) + Korean-aware TF-IDF recall (`core/memory_rank.py`) + automatic turn compaction.
 - **Permission & Guest Isolation**:
   - Owner private rooms vs. shared/guest rooms (`guest_chat`) strictly separated.
-  - Unified tool/sandbox policy across all 3 engines (`_native_access`) + positive-grammar command guard (`guard.py`).
+  - Unified tool/sandbox policy across all 3 engines (`_native_access`) + positive-grammar command guard (`core/guard.py`).
   - Guest rooms run in read-only sandbox with isolated environments so owner files, memory, and credentials never leak.
 - **Real-Time UX & Durable Delivery**:
-  - Live progress cards and async draft streaming (`work_card.py`) with per-chat Telegram 429 flood backoff.
-  - Checkpoint-based durable reply queue (`delivery.py`) and edit/cancel handling (`control.py`).
+  - Live progress cards and async draft streaming (`core/work_card.py`) with per-chat Telegram 429 flood backoff.
+  - Checkpoint-based durable reply queue (`core/delivery.py`) and edit/cancel handling (`core/control.py`).
 - **Safe Self-Restart & Cron Automation**:
   - Graceful drain + lock-protected restart worker (`ops/self_restart.sh`, `scripts/restart_guard.py`) so in-flight jobs finish before restart.
-  - Built-in cron scheduler (`jobs.json`) and non-AI quota sync (`quota_sync.py`).
+  - Built-in cron scheduler (`jobs.json`) and non-AI quota sync (`core/quota_sync.py`).
 - **Offline Seccomp-Isolated Tests**: `offline.sh` runs the full test suite inside temporary copies with network sockets blocked via `libseccomp`.
 
 ---
@@ -86,7 +86,7 @@ chmod +x setup.sh
 `setup.sh` walks you through:
 1. Creating `.venv` (and optionally installing voice/browser extras from `requirements-optional.txt`).
 2. Writing `data/relay.env` (`chmod 600`) with your Telegram bot token.
-3. Generating `data/routes.json` (`chmod 600`) from `config.example.json` with your `owner_id`, bot username, and default AI engine.
+3. Generating `data/routes.json` (`chmod 600`) from `examples/config.example.json` with your `owner_id`, bot username, and default AI engine.
 4. Running `relay.py --check` to verify binaries and auth.
 5. Optionally installing and starting `telegram-agent-relay.service` via `systemd --user`.
 
@@ -113,7 +113,7 @@ Open `http://127.0.0.1:8787` (use SSH port forwarding `ssh -L 8787:127.0.0.1:878
 
 ## Configuration (`data/routes.json`)
 
-Start from [`config.example.json`](config.example.json). Key fields:
+Start from [`examples/config.example.json`](examples/config.example.json). Key fields:
 
 | Field | Description |
 |---|---|
@@ -164,17 +164,28 @@ The test suite runs offline in isolated temporary copies with network syscalls b
 
 ---
 
+## Project Layout
+
+| Folder | Contents |
+|---|---|
+| `relay.py`, `dashboard.py` | Entry points (bot, web dashboard) |
+| `core/` | Bot modules: queue, storage, delivery, guard, quotas, media |
+| `setup_wizard/` | Setup wizard (terminal, desktop, Windows) |
+| `tests/` | Test suites and fixtures, run by `offline.sh` |
+| `examples/` | Sample configuration files |
+| `ops/`, `scripts/` | Service units, restart tools, scheduled scripts |
+
 ## Repository Layout
 
 | Path | Role |
 |---|---|
 | `relay.py` | Main runtime: polling, routing, multi-AI execution, caching, compaction |
-| `intake.py` / `control.py` | Durable inbound queue, room concurrency, task cancellation & modes |
-| `store.py` / `handoff_store.py` / `memory_rank.py` | SQLite history, FTS5 cross-room handoffs, TF-IDF memory ranking |
-| `work_card.py` / `delivery.py` | Progress cards, async draft streaming, checkpointed reply queue |
-| `guard.py` / `edits.py` / `broker.py` | Positive-grammar command guard, per-room workspaces, isolated browser broker |
-| `adapters.py` / `quota_sync.py` / `lane_rank.py` | External adapters, non-AI quota sync, failover lane ranking |
-| `recovery.py` / `scripts/restart_guard.py` | Post-restart recovery notifications & drain-safe restart worker |
+| `core/intake.py` / `core/control.py` | Durable inbound queue, room concurrency, task cancellation & modes |
+| `core/store.py` / `core/handoff_store.py` / `core/memory_rank.py` | SQLite history, FTS5 cross-room handoffs, TF-IDF memory ranking |
+| `core/work_card.py` / `core/delivery.py` | Progress cards, async draft streaming, checkpointed reply queue |
+| `core/guard.py` / `core/edits.py` / `core/broker.py` | Positive-grammar command guard, per-room workspaces, isolated browser broker |
+| `core/adapters.py` / `core/quota_sync.py` / `core/lane_rank.py` | External adapters, non-AI quota sync, failover lane ranking |
+| `core/recovery.py` / `scripts/restart_guard.py` | Post-restart recovery notifications & drain-safe restart worker |
 | `ops/` | Systemd unit template and self-restart / operational scripts |
 | `setup.sh` / `offline.sh` | Interactive installer and seccomp-isolated test runner |
 | `dashboard.py` | Standalone zero-dependency web dashboard (overview, quotas, rooms, charts, search, logs) |

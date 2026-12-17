@@ -85,7 +85,7 @@ else
     *) DEF_ENGINE="claude"; DEF_MODEL="sonnet" ;;
   esac
 
-  "$BASE/.venv/bin/python3" - "$BASE/config.example.json" "$ROUTES_FILE" \
+  "$BASE/.venv/bin/python3" - "$BASE/examples/config.example.json" "$ROUTES_FILE" \
     "$OWNER_ID" "$BOT_USER" "${CHAT_ID:-}" "$DEF_ENGINE" "$DEF_MODEL" <<'PY'
 import json, sys, pathlib
 
