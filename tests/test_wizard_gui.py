@@ -153,3 +153,44 @@ class LanguageSelection(unittest.TestCase):
         worker.events.put(('done', 'ok'))
         win.poll()
         self.assertEqual(win.next.cget('text'), 'Finish')
+
+
+@unittest.skipUnless(os.getenv('DISPLAY'), 'requires X display')
+class InstallPrompt(unittest.TestCase):
+    def window(self):
+        import wizard_gui as ui
+        root = ui.tk.Tk()
+        self.addCleanup(root.destroy)
+        worker = Mock(events=queue.Queue())
+        win = ui.Window(root, worker)
+        win.next.invoke(); win.next.invoke()
+        return ui, root, worker, win
+
+    def boxes(self, ui, win):
+        return [w for w in win.content.winfo_children() if isinstance(w, ui.tk.Checkbutton)]
+
+    def test_required_install(self):
+        ui, root, worker, win = self.window()
+        worker.events.put(('step', (1, 'AI 선택과 로그인')))
+        worker.events.put(('text', '설치된 AI가 없어. 쓸 AI를 골라 설치해 줘.'))
+        worker.events.put(('text', '  1. Claude Code'))
+        worker.events.put(('text', '  2. Codex CLI (GPT)'))
+        worker.events.put(('input', '설치할 AI 번호 (여러 개는 쉼표로 구분) [필수] › '))
+        win.poll(); root.update()
+        self.assertEqual(win.title.cget('text'), 'AI 설치')
+        boxes = self.boxes(ui, win)
+        self.assertEqual([b.cget('text') for b in boxes], ['Claude Code', 'Codex CLI (GPT)'])
+        self.assertEqual(str(win.next.cget('state')), 'disabled')
+        boxes[1].invoke(); boxes[0].invoke()
+        win.next.invoke()
+        worker.answer.assert_called_once_with('2,1')
+
+    def test_optional_skip(self):
+        ui, root, worker, win = self.window()
+        worker.events.put(('step', (1, 'AI 선택과 로그인')))
+        worker.events.put(('text', '  1. Antigravity CLI (Gemini)'))
+        worker.events.put(('input', '설치할 AI 번호 (여러 개는 쉼표로 구분) [Enter · 건너뛰기] › '))
+        win.poll(); root.update()
+        self.assertEqual(str(win.next.cget('state')), 'normal')
+        win.next.invoke()
+        worker.answer.assert_called_once_with('')

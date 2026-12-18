@@ -259,10 +259,12 @@ class Window:
         ai=prompt.startswith('AI 번호')
         menu=prompt.startswith(('번호 선택','실행 방법'))
         model=prompt.startswith('모델 번호')
+        install=prompt.startswith('설치할 AI')
+        optional=install and '필수' not in prompt
         lines=[]
         choices=[]
         for line in self.lines:
-            if (ai or menu or model) and re.match(r'^\d+\. ',line):
+            if (ai or menu or model or install) and re.match(r'^\d+\. ',line):
                 choices.extend(re.findall(r'(\d+)\. (.*?)(?=\s+\d+\. |$)',line))
             elif not (ai and line.startswith('사용할 AI를')):
                 lines.append(line)
@@ -271,6 +273,9 @@ class Window:
                 self.options=choices
             choices=self.options
             lines.insert(0,'사용할 AI를 선택하세요. 처음 선택한 AI가 기본값이 됩니다.')
+        if install:
+            self.title.config(text=self.tr('AI 설치'))
+            lines.append('체크한 AI를 이 컴퓨터에 설치합니다. 설치에는 몇 분 걸릴 수 있어요.')
         if menu or prompt.startswith('실제 연결'):
             self.kicker.config(text=self.tr('설정 관리' if self.page==0 else '연결 및 실행'))
         if menu and prompt.startswith('실행 방법'):
@@ -294,14 +299,14 @@ class Window:
         if not prompt:
             return
         self.next.config(state='normal')
-        if secret or model or ai or '뒤로' in prompt or '테스트 종료' in prompt:
+        if secret or model or ai or install or '뒤로' in prompt or '테스트 종료' in prompt:
             self.back.config(state='normal')
         if ai and self.page==1:
             self.back.config(command=self.home)
         if prompt.startswith('이 봇으로 인증'):
             self.back.config(state='normal')
-        if ai or menu:
-            multi=ai
+        if ai or menu or install:
+            multi=ai or install
             default=re.search(r'Enter · ([0-9,]+)',prompt)
             selected=default[1].split(',') if default else (['3'] if prompt.startswith('실행 방법') else [])
             single=tk.StringVar(self.root,value=selected[0] if selected else '')
@@ -310,7 +315,7 @@ class Window:
                     selected.remove(key)
                 else:
                     selected.append(key)
-                self.next.config(state='normal' if selected else 'disabled')
+                self.next.config(state='normal' if selected or optional else 'disabled')
             for key,name in choices:
                 if multi:
                     w=tk.Checkbutton(self.content,command=lambda k=key:update(k))
@@ -321,7 +326,9 @@ class Window:
                 w.config(text=self.tr(name),bg='white',activebackground='#edf3ff',fg=INK,anchor='w',pady=5)
                 w.pack(fill='x')
             self.read=lambda:','.join(selected) if multi else single.get()
-            self.next.config(state='normal' if selected else 'disabled')
+            self.next.config(state='normal' if selected or optional else 'disabled')
+            if install:
+                self.next.config(text=self.tr('설치' if not optional else '설치 / 건너뛰기'))
             if 'Enter로 종료' in prompt:
                 self.back.config(text=self.tr('종료'),state='normal',command=lambda:self.submit(''))
             elif '테스트 종료' in prompt:

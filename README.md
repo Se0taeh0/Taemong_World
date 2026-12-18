@@ -72,6 +72,16 @@ Background Operations
 
 ## Installation (Setup Wizard)
 
+### One-line install (Ubuntu · WSL Ubuntu)
+
+Works on a fresh Ubuntu. It installs base packages, downloads the project to `~/Taemong_World`, and opens the setup window when a desktop is available. In the **Install AI providers** step you can install Claude Code, Codex CLI (GPT), and Antigravity CLI (Gemini) with a click.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Se0taeh0/Taemong_World/main/install.sh | bash
+```
+
+### Manual install
+
 ```bash
 git clone https://github.com/Se0taeh0/Taemong_World.git
 cd Taemong_World

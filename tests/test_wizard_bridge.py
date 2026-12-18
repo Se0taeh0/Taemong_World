@@ -12,6 +12,9 @@ from wizard_bridge import WizardBridge
 
 class WizardBridgeTest(unittest.TestCase):
     def setUp(self):
+        installer = patch("wizard_install.offer")
+        installer.start()
+        self.addCleanup(installer.stop)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)

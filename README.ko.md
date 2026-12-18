@@ -72,6 +72,16 @@
 
 ## 설치 (설치 마법사)
 
+### 한 줄 설치 (Ubuntu · WSL Ubuntu)
+
+아무것도 설치되지 않은 Ubuntu에서도 아래 한 줄이면 됩니다. 기본 패키지를 설치하고 프로젝트를 `~/Taemong_World`에 받은 뒤, 화면이 있으면 설정 창을 엽니다. 창의 **AI 설치** 단계에서 Claude Code, Codex CLI(GPT), Antigravity CLI(Gemini)를 골라 바로 설치할 수 있습니다.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Se0taeh0/Taemong_World/main/install.sh | bash
+```
+
+### 직접 설치
+
 ```bash
 git clone https://github.com/Se0taeh0/Taemong_World.git
 cd Taemong_World

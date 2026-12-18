@@ -16,6 +16,9 @@ import wizard
 
 class WizardTests(unittest.TestCase):
     def setUp(self):
+        installer = patch("wizard_install.offer")
+        installer.start()
+        self.addCleanup(installer.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)

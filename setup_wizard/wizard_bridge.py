@@ -107,7 +107,7 @@ class WizardBridge:
             return request(*args, **kwargs)
 
         with ExitStack() as stack:
-            for module in (cli, cli.wizard_start, cli.wizard_ai, pair, cli.wizard_probe):
+            for module in (cli, cli.wizard_start, cli.wizard_ai, cli.wizard_install, pair, cli.wizard_probe):
                 stack.enter_context(_bindings(module, input=self._input, print=self._print))
             stack.enter_context(_bindings(
                 cli, heading=lambda s: self.events.put(("heading", s)),

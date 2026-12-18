@@ -13,6 +13,7 @@ import warnings
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / d) for d in ('setup_wizard', 'core', '.')]
 import wizard_ai
+import wizard_install
 import wizard_pair
 import wizard_start
 import wizard_probe
@@ -127,6 +128,7 @@ def first_setup(data, path):
             if stage == 1:
                 step(1, "AI 선택과 로그인")
                 current = {"default": selected, "choices": choices} if choices else None
+                wizard_install.offer(path)
                 selected, choices = wizard_ai.choose(data, path, current)
                 stage = 2
             if stage == 2:
@@ -160,6 +162,7 @@ def first_setup(data, path):
 
 def edit(data, path, cfg, action):
     if action == "1":
+        wizard_install.offer(path)
         selected, choices = wizard_ai.choose(data, path, cfg)
         print(f"기본 AI  {selected['engine']} · {selected['model']}")
         print("대화방에서 /model로 지정한 모델이 있으면 그 설정이 우선해.")
