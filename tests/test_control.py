@@ -65,7 +65,7 @@ class Tests(unittest.TestCase):
                 key=r.control.register('-2:303',None);r.control.event(key,state)
         r.recover_inbound();self.send('/status',303)
         self.assertIn('복구필요 2',str(self.t.events));self.assertIn('승인대기→취소',str(self.t.events))
-        self.send('/mode 설계',303);self.send('/jobs',303);self.assertIn('#4',str(self.t.events))
+        r.kv_set('mode:'+r.scope('-2:303'),'design');self.send('/jobs',303);self.assertIn('#3',str(self.t.events))
     def test_steer(self):self.steer(304,False)
     def test_uncertain(self):self.steer(305,True)
     def steer(self,n,unknown):
@@ -197,7 +197,7 @@ class Tests(unittest.TestCase):
             time.sleep(.01)
         self.assertTrue(marker.exists());j.stop.set();t.join(1);self.assertEqual(done,[True])
     def dev(self,n):
-        self.send('/mode 개발',n);return root/'development'/r.scope(f'-2:{n}')/'a.py'
+        r.kv_set('mode:'+r.scope(f'-2:{n}'),'develop');return root/'development'/r.scope(f'-2:{n}')/'a.py'
     def write(self,n,body,cancel=False):
         self.t=Telegram();t=threading.Thread(target=self.send,args=('/write a.py '+body,n),daemon=True);t.start();self.assertTrue(self.t.ready.wait(1))
         data=self.t.data();self.assertIn('권한',self.t.click(data,chat=-2,tid=n,uid=8))
@@ -209,7 +209,7 @@ class Tests(unittest.TestCase):
     def test_restore(self):
         p=self.dev(307);self.write(307,'old');self.write(307,'hidden')
         self.assertEqual(self.states(307)[-4:],['approval','approved','executing','success'])
-        self.t.events.clear();self.send('/diff 3',307);self.send('/rollback 3',307)
+        self.t.events.clear();self.send('/diff 2',307);self.send('/rollback 2',307)
         code=self.t.events[-1][1]['text'].splitlines()[-1];self.assertNotIn('hidden',str(self.t.events));self.assertIn('confirm',code)
         self.send(code,307,8);self.assertEqual(p.read_text(),'hidden');self.send(code,307);self.assertEqual(p.read_text(),'old')
         self.send(code,307);self.assertEqual(self.states(307)[-1],'failed')
@@ -227,7 +227,7 @@ class Tests(unittest.TestCase):
             return subprocess.CompletedProcess(cmd,0,json.dumps({'type':'turn.completed'}))
         with patch.object(r.control,'managed',True),patch.object(r.subprocess,'Popen') as pop,patch.object(r.control,'run',side_effect=fake_codex):
             for mode in ('조사','설계','검증'):
-                self.send('/mode '+mode,310);self.send('/write a.py x',310);self.assertEqual(self.states(310)[-1],'failed')
+                r.kv_set('mode:'+r.scope('-2:310'),r.control.MODES[mode]);self.send('/write a.py x',310);self.assertEqual(self.states(310)[-1],'failed')
             self.assertEqual(r.run_codex('-2:310','x',{'model':'gpt-5'},''),'safe-codex')
             self.send('/deploy abc',310);self.assertEqual(self.states(310)[-1],'failed');pop.assert_not_called()
     def test_live_lane_child(self):

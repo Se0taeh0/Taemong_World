@@ -212,7 +212,6 @@ class Improvements(unittest.TestCase):
 
     def test_auto_mode_and_natural_trigger(self):
         priv = lambda text: dict(msg(text, 9103), chat={'id': -2, 'type': 'supergroup'})
-        r.handle(self.t, priv('/mode 자율'))
         self.assertEqual(r.control.mode('-2:9103'), 'auto')
         self.assertEqual(r._native_access('-2:9103', {}), 'develop')
         self.assertEqual(r._native_access(f'{r.LIB}:326', {}), 'research')
@@ -587,10 +586,7 @@ class Improvements(unittest.TestCase):
 
     def test_r1_1_native_access_unset_room_and_replay_payload(self):
         with patch.dict(r.CONF, agy_skip_permissions=True):
-            self.assertEqual(r._native_access('-2:701', {}), 'research')
-            self.assertEqual(r.claude_tools('-2:701', {}), 'Read,Glob,Grep,WebSearch,WebFetch')
-            self.assertIn('sandbox_mode="read-only"', r.codex_flags('-2:701'))
-            self.assertFalse(r._agy_unrestricted('-2:701', {'engine': 'agy'}))
+            self.assertEqual(r._native_access('-2:701', {}), 'develop')
             self.assertEqual(r._native_access('-2:701', {}, mode_override='develop'), 'develop')
             self.assertTrue(r._agy_unrestricted('-2:701', {'engine': 'agy'}, mode_override='develop'))
         self.assertEqual(r.work_dir('-2:701', {'ephemeral_guest': True}), r.workspace('-2:701'))
@@ -601,7 +597,7 @@ class Improvements(unittest.TestCase):
         r.enqueue([{'update_id': 901, 'message': dict(msg('조사해줘', 701), message_id=901)}])
         with patch.object(r, 'run_claude', side_effect=fake_claude):
             self.assertTrue(r.dispatch_one(self.t))
-        self.assertEqual(json.loads(seen_kv[0]), {'mode': 'research', 'access': 'research'})
+        self.assertIsNone(seen_kv[0])
         r.kv_set('mode:' + r.scope('-2:701'), 'develop')
         r.enqueue([{'update_id': 902, 'message': dict(msg('개발해줘', 701), message_id=902)}])
         with patch.object(r, 'run_claude', side_effect=lambda *a: (seen_kv.append(r.kv_get('readonly-turn:902')), 'ok')[1]):

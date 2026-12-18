@@ -12,7 +12,7 @@ class ToolReuse(unittest.TestCase):
         self.tg = Telegram()
         self.topic = 9863
         self.room = f'-2:{self.topic}'
-        r.handle(self.tg, msg('/mode 개발', self.topic))
+        r.kv_set('mode:'+r.scope(f'-2:{self.topic}'),'develop')
         self.key = r.scope(self.room)
         self.check = {'relay_tool': 'check', 'name': 'demo.py'}
         self.write('x = 1')

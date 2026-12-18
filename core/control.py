@@ -178,7 +178,7 @@ def fast(room,op,arg,uid,*,tag=''):
         eff_tag=f' · 추론 {eff}' if eff else ''
         sid=r.db_get_session(room,rt['engine']) or '없음'
         pending_tag=' · 재시작 대기 중' if getattr(r,'_is_restart_pending',lambda:False)() else ''
-        head=f"방 {room} · 엔진 {rt['engine']}/{disp_mod}{eff_tag} · 모드 {mode(room)} · 세션 {sid} · 동시실행 {len(r.RUNNING)}/{r.MAX_PAR}{pending_tag}"
+        head=f"방 {room} · 엔진 {rt['engine']}/{disp_mod}{eff_tag} · 세션 {sid} · 동시실행 {len(r.RUNNING)}/{r.MAX_PAR}{pending_tag}"
         with lock,db:return head+'\n'+report(scope,arg)
     with lock,db:
         if op=='/jobs':return report(scope,arg)
@@ -319,11 +319,11 @@ def child(j,cmd,*,input,capture_output,text,timeout,on_chunk=None,**kw):
 
 def explicit_mode(room):return r.kv_get('mode:'+r.scope(room))
 
-def default_mode():
-    d = str((getattr(r, 'CONF', None) or {}).get('default_mode') or 'research').strip()
-    return d if d in TOOLS else 'research'
+def default_mode():return 'auto'
 
-def mode(room):return explicit_mode(room) or default_mode()
+def mode(room):
+    if explicit_mode(room):return explicit_mode(room)
+    return 'research' if str(room).split(':')[0]==str(r.LIB) else 'auto'
 
 def execute(tg,msg,room,j):
     op,arg=parse(msg);chat,tid=map(int,room.split(':'))
@@ -333,10 +333,6 @@ def execute(tg,msg,room,j):
     if m not in TOOLS:raise PermissionError()
     with lock,db:db.execute('update tasks set mode=? where room=? and n=?',(m,*j.key))
     if j.stop.is_set():raise Halt()
-    if op=='/mode':
-        wanted=MODES.get(arg,arg)
-        if wanted not in TOOLS or str(chat)==r.LIB:raise PermissionError()
-        r.db_clear_session(room);r.kv_set('mode:'+j.key[0],wanted);send('모드 '+wanted);return
     media_kinds=[k for k in ('document','video','photo','voice','audio') if msg.get(k)]
     if len(media_kinds)>1 or (media_kinds and op.startswith('/')):raise PermissionError()
     if msg.get('voice') or msg.get('audio'):
@@ -391,7 +387,7 @@ def handle(tg,msg):
         return
     if not room:
         if str((msg.get('from') or {}).get('id'))==r.OWNER:return
-        if op in ('/mode','/write','/rollback','/diff','/check','/inspect'):return
+        if op in ('/write','/rollback','/diff','/check','/inspect'):return
         return r.original_handle(tg,msg)
     with lock,db:
         if uid is None:key=register(room,None)

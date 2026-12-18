@@ -192,7 +192,7 @@ DASHBOARD_TOKEN=my-secret python3 dashboard.py --port 8787 --allow-control
 | 경로 | 역할 |
 |---|---|
 | `relay.py` | 메인 런타임 (폴링, 라우팅, 멀티-AI 실행, 캐시, 자동 압축) |
-| `core/intake.py` / `core/control.py` | 영속 수신 큐, 방 병렬 제어, 취소 및 실행 모드 관리 |
+| `core/intake.py` / `core/control.py` | 영속 수신 큐, 방 병렬 제어, 취소 관리 |
 | `core/store.py` / `core/handoff_store.py` / `core/memory_rank.py` | SQLite 기록, FTS5 방 간 인계 검색, TF-IDF 기억 랭킹 |
 | `core/work_card.py` / `core/delivery.py` | 진행 카드, 비동기 스트리밍, 체크포인트 답장 큐 |
 | `core/guard.py` / `core/edits.py` / `core/broker.py` | 명령어 보안 가드, 방별 작업공간, 격리 브라우저 브로커 |

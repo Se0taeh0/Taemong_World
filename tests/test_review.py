@@ -249,7 +249,7 @@ class Review(unittest.TestCase):
 
     def test_codex_and_claude_mediated_tools(self):
         for idx,(engine,model) in enumerate((('claude','sonnet'),('codex','gpt-5')),401):
-            t=Telegram();r.handle(t,msg('/mode 개발',idx))
+            t=Telegram();r.kv_set('mode:'+r.scope(f'-2:{idx}'),'develop')
             r.kv_set('model:'+r.scope(f'-2:{idx}'),json.dumps({'engine':engine,'model':model}))
             step=[0]
             def fake_cli(cmd,**kw):
@@ -290,7 +290,7 @@ class Review(unittest.TestCase):
             self.assertEqual(step[0],3)
 
     def test_mediated_write_denied_and_stop(self):
-        r.handle(self.t,msg('/mode 개발',403))
+        r.kv_set('mode:'+r.scope('-2:403'),r.control.MODES['개발'])
         target=root/'development'/r.scope('-2:403')/'nope.py'
         for approve,use_stop in ((False,False),(True,True)):
             t=Telegram();reply=json.dumps({'relay_tool':'write','name':'nope.py','content':'a = 1\n'})
@@ -306,7 +306,7 @@ class Review(unittest.TestCase):
 
     def test_mediated_write_blocked_outside_develop(self):
         for idx,mode in ((404,'조사'),(405,'설계'),(406,'검증')):
-            r.handle(self.t,msg('/mode '+mode,idx))
+            r.kv_set('mode:'+r.scope(f'-2:{idx}'),r.control.MODES[mode])
             t=Telegram()
             with patch.object(r,'run_claude',return_value=json.dumps({'relay_tool':'write','name':'x.py','content':'a=1'})):
                 r.handle(t,msg('write',idx))
@@ -315,7 +315,7 @@ class Review(unittest.TestCase):
             self.assertEqual(state,('failed',))
 
     def test_large_write_and_secret_preview(self):
-        r.handle(self.t,msg('/mode 개발',407))
+        r.kv_set('mode:'+r.scope('-2:407'),r.control.MODES['개발'])
         big='\n'.join(['x = 1']*900)
         self.assertGreater(len(big),3500)
         t=Telegram()
@@ -329,20 +329,20 @@ class Review(unittest.TestCase):
 
     def test_status_and_external_after_mode_switch(self):
         priv=lambda text:dict(msg(text),chat={'id':1,'type':'private'},message_thread_id=0,is_topic_message=False)
-        r.handle(self.t,priv('/mode 개발'))
+        r.kv_set('mode:'+r.scope('1:0'),'develop')
         with patch.dict(r.CONF,allow_external=True):
             r.handle(self.t,priv('/gmail a@example.org|s|b'))
             self.assertEqual(r.DB.execute('select state from tasks where room=? order by n desc limit 1',(r.scope('1:0'),)).fetchone(),('failed',))
-            r.handle(self.t,priv('/mode 조사'))
+            r.kv_set('mode:'+r.scope('1:0'),'research')
             r.handle(self.t,priv('/status'))
             status_text=self.t.events[-1][1]['text']
-            self.assertIn('엔진 claude/sonnet',status_text);self.assertIn('모드 research',status_text);self.assertIn('대기',status_text)
+            self.assertIn('엔진 claude/sonnet',status_text);self.assertIn('대기',status_text)
             with patch.object(r,'confirm',return_value=True),patch.object(r.adapters,'api',return_value=True) as api:
                 r.handle(self.t,priv('/gmail a@example.org|s|b'))
                 api.assert_called_once()
 
     def test_mediated_write_crash_recovery_no_replay(self):
-        r.handle(self.t,msg('/mode 개발',411))
+        r.kv_set('mode:'+r.scope('-2:411'),r.control.MODES['개발'])
         r.enqueue([dict(update_id=77,message=msg('create file',411))])
         target=root/'development'/r.scope('-2:411')/'crash.py'
         entered=threading.Event()
@@ -443,7 +443,7 @@ class Review(unittest.TestCase):
         self.assertIn('first-needle',self.t.events[-1][1]['text'])
         r.handle(self.t,msg('/new@relaybot',415))
         self.assertIn('새로 시작',self.t.events[-1][1]['text'])
-        r.handle(self.t,msg('/mode 개발',415))
+        r.kv_set('mode:'+r.scope('-2:415'),r.control.MODES['개발'])
         for bad in ('/diff','/diff nope','/diff 999','/rollback'):
             r.handle(self.t,msg(bad,415))
             state=r.DB.execute('select state from tasks where room=? order by n desc limit 1',(r.scope('-2:415'),)).fetchone()
@@ -463,7 +463,7 @@ class Review(unittest.TestCase):
             r.handle(self.t,msg('secret-out',417))
         events=[x for x, in r.DB.execute('select event from journal where room=? order by rowid',(r.scope('-2:417'),))]
         self.assertIn('delivery',events);self.assertNotIn('leakXYZ',str(self.t.events));self.assertIn('정상 password=[REDACTED] 끝',str(self.t.events))
-        r.handle(self.t,msg('/mode 개발',418))
+        r.kv_set('mode:'+r.scope('-2:418'),r.control.MODES['개발'])
         calls=[0]
         def model(*a):
             calls[0]+=1
@@ -478,7 +478,7 @@ class Review(unittest.TestCase):
         self.assertEqual(r.DB.execute('select state from tasks where room=? order by n desc limit 1',(r.scope('-2:418'),)).fetchone(),('unknown',))
 
     def test_confirm_failure_gate_cleanup(self):
-        r.handle(self.t,msg('/mode 개발',419))
+        r.kv_set('mode:'+r.scope('-2:419'),r.control.MODES['개발'])
         self.t.call=Mock(return_value={'ok':False})
         r.handle(self.t,msg('/write a.py x=1',419))
         self.assertIsNone(r.control.current())
@@ -490,7 +490,7 @@ class Review(unittest.TestCase):
         self.assertNotIn('secretGuest',str(t.events))
 
     def test_multi_write_fix_and_rollback(self):
-        r.handle(self.t,msg('/mode 개발',420))
+        r.kv_set('mode:'+r.scope('-2:420'),r.control.MODES['개발'])
         app=root/'development'/r.scope('-2:420')/'app.py'
         helper=root/'development'/r.scope('-2:420')/'helper.py'
         steps=[
@@ -515,10 +515,10 @@ class Review(unittest.TestCase):
             r.handle(tg,msg('두 파일 만들고 고쳐줘',420))
         self.assertEqual(app.read_text(),'def f():\n    return 1\n')
         self.assertEqual(helper.read_text(),'H = 2\n')
-        r.handle(tg,msg('/diff 2',420))
+        r.handle(tg,msg('/diff 1',420))
         diff_txt=tg.events[-1][1]['text']
         self.assertIn('app.py',diff_txt);self.assertIn('helper.py',diff_txt)
-        r.handle(tg,msg('/rollback 2',420))
+        r.handle(tg,msg('/rollback 1',420))
         code=tg.events[-1][1]['text'].splitlines()[-1]
         r.handle(tg,msg(code,420))
         self.assertFalse(app.exists());self.assertFalse(helper.exists())
@@ -600,7 +600,7 @@ class Review(unittest.TestCase):
         self.assertEqual(seen[0][0][seen[0][0].index('--effort')+1],'low')
         self.assertIn('model_reasoning_effort="medium"',seen[1][0])
         self.assertIn('STATIC_NOTE',seen[1][1]);self.assertNotIn('STATIC_NOTE',seen[2][1])
-        r.handle(self.t,msg('/mode 개발',423))
+        r.kv_set('mode:'+r.scope('-2:423'),r.control.MODES['개발'])
         steps=[json.dumps({'relay_tool':'list'}),'done-card']
         with patch.object(r,'run_claude',side_effect=steps):
             r.handle(self.t,msg('목록 확인해줘',423))
@@ -751,7 +751,7 @@ class Review(unittest.TestCase):
         self.assertTrue(any('작업당 토큰 한도' in x for x in sent))
 
     def test_subagent_delegate_depth_and_cap(self):
-        r.handle(self.t,msg('/mode 개발',432))
+        r.kv_set('mode:'+r.scope('-2:432'),r.control.MODES['개발'])
         seen=[]
         def fake_codex(room,prompt,route,note):
             seen.append(route.copy())
@@ -792,7 +792,7 @@ class Review(unittest.TestCase):
                             input='',capture_output=True,text=True,timeout=5,on_chunk=chunks.append)
         self.assertEqual(res.returncode,0);self.assertEqual(res.stdout,'part1\npart2\n')
         self.assertIn('part1',''.join(chunks));self.assertIn('part2',''.join(chunks))
-        r.handle(self.t,msg('/mode 개발',434))
+        r.kv_set('mode:'+r.scope('-2:434'),r.control.MODES['개발'])
         steps=[
             json.dumps({'relay_tool':'pc','name':'mainpc','content':'uptime'}),
             json.dumps({'relay_tool':'notion_create','name':'00000000-0000-0000-0000-000000000001','query':'보고서','content':'요약'}),
@@ -908,7 +908,7 @@ class Review(unittest.TestCase):
 
     def test_mediated_phase3_extensions(self):
         import base64
-        r.handle(self.t,msg('/mode 개발',437))
+        r.kv_set('mode:'+r.scope('-2:437'),r.control.MODES['개발'])
         steps=[
             json.dumps({'relay_tool':'gmail_attachment','name':'m1','query':'att1','content':'inv.pdf'}),
             json.dumps({'relay_tool':'notion_props','name':'00000000-0000-0000-0000-000000000001','query':'create','content':json.dumps({'Name':'할일'})}),
@@ -988,7 +988,7 @@ class Review(unittest.TestCase):
         self.assertEqual(self.t.events[-1][1]['text'],'예약-코덱스-대체')
 
     def test_chat_mode_minimal_tools_and_snapshot_cache(self):
-        r.handle(self.t,msg('/mode 대화',440))
+        r.kv_set('mode:'+r.scope('-2:440'),r.control.MODES['대화'])
         cmds=[]
         def fake_cli(cmd,**kw):
             cmds.append(cmd)
@@ -1011,7 +1011,7 @@ class Review(unittest.TestCase):
         rooms=['-2:441','-2:442','-2:443']
         with patch.dict(r.CONF,share_rooms=rooms+['-2:9101']):
             r.kv_set('model:'+r.scope('-2:441'),json.dumps({'engine':'codex','model':'gpt-5'}))
-            r.handle(self.t,msg('/mode 개발',441))
+            r.kv_set('mode:'+r.scope('-2:441'),r.control.MODES['개발'])
             with patch.object(r,'confirm',return_value=True),patch.object(r,'run_codex',side_effect=[
                 json.dumps({'relay_tool':'write','name':'suite.py','content':'def t(:\n'}),
                 json.dumps({'relay_tool':'check','name':'suite.py'}),
@@ -1037,7 +1037,7 @@ class Review(unittest.TestCase):
             self.assertNotIn('워커 분리',r.recall_memories('-2:443','워커'))
 
     def test_edits_version_conflict_and_untracked_rollback_notice(self):
-        r.handle(self.t,msg('/mode 개발',444))
+        r.kv_set('mode:'+r.scope('-2:444'),r.control.MODES['개발'])
         key=r.scope('-2:444')
         j1=r.control.Job((key,1))
         with patch.object(r,'confirm',return_value=True):
@@ -1125,7 +1125,7 @@ class Review(unittest.TestCase):
 
     def test_repro_check_misjudgment_on_denied_or_unrun(self):
         with patch.dict(r.CONF,share_rooms=['-2:453','-2:454']):
-            r.handle(self.t,msg('/mode 설계',453))
+            r.kv_set('mode:'+r.scope('-2:453'),r.control.MODES['설계'])
             with patch.object(r,'run_claude',side_effect=[json.dumps({'relay_tool':'check','name':'x.py'}),'완료']):
                 r.handle(self.t,msg('검사해봐',453))
             ho=r.shared_handoff('-2:454')
@@ -1133,7 +1133,7 @@ class Review(unittest.TestCase):
             self.assertIn('검사거부',ho)
 
     def test_repro_atomic_rollback_and_crash_consistency(self):
-        r.handle(self.t,msg('/mode 개발',455))
+        r.kv_set('mode:'+r.scope('-2:455'),r.control.MODES['개발'])
         key=r.scope('-2:455');dev=r.DATA/'development'/key
         steps=[
             json.dumps({'relay_tool':'write','name':'a.py','content':'a = 1\n'}),
