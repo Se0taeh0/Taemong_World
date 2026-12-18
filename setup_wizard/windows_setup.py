@@ -18,8 +18,8 @@ PACKAGES = 'git curl ca-certificates xz-utils python3 python3-venv python3-tk'
 HIDE = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 
-def run(args, timeout=1800):
-    return subprocess.run(args, capture_output=True, timeout=timeout, creationflags=HIDE)
+def run(args, timeout=1800, stdin=None):
+    return subprocess.run(args, input=stdin, capture_output=True, timeout=timeout, creationflags=HIDE)
 
 
 def text(raw):
@@ -38,8 +38,9 @@ def ubuntu():
 
 
 def sh(distro, script, root=False, timeout=1800):
-    args = ['wsl.exe', '-d', distro] + (['-u', 'root'] if root else []) + ['--', 'bash', '-lc', script]
-    res = run(args, timeout)
+    # Feed the script on stdin: Windows argument quoting mangles quotes and $(...).
+    args = ['wsl.exe', '-d', distro] + (['-u', 'root'] if root else []) + ['--', 'bash', '-s']
+    res = run(args, timeout, script.replace('\r', '').encode())
     return res.returncode, text(res.stdout + res.stderr).strip()
 
 
@@ -71,10 +72,11 @@ class Setup:
         if code:
             return self.fail('Ubuntu 패키지 설치 실패\n\n' + out[-800:])
         self.say('Taemong World 내려받는 중…')
-        code, out = sh(distro, f'if [ -d ~/Taemong_World/.git ]; then git -C ~/Taemong_World pull --ff-only; '
-                               f'else git clone --depth 1 {REPO} ~/Taemong_World; fi; '
-                               'grep -qs "HOME/.local/bin" ~/.bashrc || echo \'export PATH="$HOME/.local/bin:$PATH"\' >> ~/.bashrc; '
-                               'echo "HOME=$HOME"')
+        code, out = sh(distro, 'H=$(getent passwd "$(id -un)" | cut -d: -f6); export HOME="$H"; cd "$H"; '
+                               f'if [ -d "$H/Taemong_World/.git" ]; then git -C "$H/Taemong_World" pull --ff-only; '
+                               f'else git clone --depth 1 {REPO} "$H/Taemong_World"; fi; '
+                               'grep -qs "HOME/.local/bin" "$H/.bashrc" || echo \'export PATH="$HOME/.local/bin:$PATH"\' >> "$H/.bashrc"; '
+                               'echo "HOME=$H"')
         home = next((l[5:] for l in out.splitlines() if l.startswith('HOME=/')), '')
         if code or not home:
             return self.fail('내려받기 실패\n\n' + out[-800:])
