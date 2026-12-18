@@ -148,7 +148,7 @@ def first_setup(data, path):
             print("텔레그램  본인과의 개인 채팅만 허용")
             if not review():
                 return False
-            config = dict(wizard_version=1, owner_id=owner, allowed_chats=[], guest_chat=0,
+            config = dict(wizard_version=1, owner_id=owner, allowed_chats=[], guest_chat=0, default_mode="auto",
                           default=selected, choices=choices,
                           share_all_topics=True, switch_history_chars=24000,
                           share_rooms=[], peer_rooms={}, browser_sites={}, limits={}, job_rooms={})
