@@ -54,6 +54,20 @@ class SharedContext(unittest.TestCase):
             note,_=r._owner_note('base',r.scope('-2:7002'),'점심 뭐 먹지','-2:7002',{'engine':engine})
             self.assertIn('커밋에 인공지능 이름 금지',note)
 
+    def test_relocated_skills_without_profile_or_home_alias(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder, patch.object(r,'DATA',Path(folder)/'custom data'):
+            key=r.scope('-2:7123')
+            guide=r.DATA/'assets'/r._owner_global_key(key)/'skills'/'portable-guide'/'SKILL.md'
+            guide.parent.mkdir(parents=True)
+            guide.write_text('portable fixture body',encoding='utf8')
+            listing=r.asset_note(key,'안녕')
+            self.assertIn('portable-guide',listing)
+            self.assertNotIn('portable fixture body',listing)
+            self.assertNotIn('~/',listing)
+            self.assertIn('portable fixture body',r.asset_note(key,'/skill portable-guide'))
+            self.assertNotIn('portable-guide',r.asset_note('common:demo','안녕'))
+
     def test_skill_saved_where_it_is_read(self):
         root=self.owner_files()
         r.save_asset(r.scope('-2:7001'),'skill','fresh-skill','새 절차')

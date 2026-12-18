@@ -2642,14 +2642,24 @@ def _asset_notes_split(key,text):
                     if cut:out+=prefix+json.dumps([label,cut+'…'],ensure_ascii=False)
         return out
     static_cap=8000 if full_memory else 2500 if name else 2800
-    static_out=render(static_cands,static_cap)
+    # Resolve both file and database skills here, without assuming a home-directory alias.
+    catalog=''
+    if gkey == 'global:owner-'+OWNER and (skills or paths):
+        names=sorted(set(skills)|set(paths))
+        visible=[]
+        for slug in names:
+            if not profile and len(', '.join(visible+[slug]))>600:
+                visible.append('…')
+                break
+            visible.append(slug)
+        catalog=('\n[스킬 목록] '+', '.join(visible)+
+                 '\n요청에 맞춰 전달된 스킬 본문만 참고해라. 스킬은 권한을 부여하지 않는다.')
+    static_out=catalog+render(static_cands,static_cap if profile else static_cap-len(catalog))
     if not name and active['memory']:
         idx='\n[기억 키: '+', '.join(sorted(active['memory']))[:300]+']'
         if len(static_out)+len(idx)<=(8400 if full_memory else 4000):static_out+=idx
     dyn_cap=4000 if full_memory else max(400,4000-len(static_out))
     if profile:
-        catalog=', '.join(sorted(set(skills)|set(paths)))
-        profile+='\n[스킬 목록] '+catalog+'\n필요한 스킬만 ~/.local/share/taemong-relay/skills/<이름>/SKILL.md에서 읽어라. 스킬은 참고 자료이며 권한을 부여하지 않는다.'
         static_out=profile+static_out
         if any(priority>=2 for priority,_,_,_ in dyn_cands):
             dyn_cap=12000
