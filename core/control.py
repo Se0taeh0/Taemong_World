@@ -323,6 +323,7 @@ def default_mode():return 'auto'
 
 def mode(room):
     if explicit_mode(room):return explicit_mode(room)
+    # Shared rooms carry other people's messages; never hand them a shell.
     return 'research' if str(room).split(':')[0]==str(r.LIB) else 'auto'
 
 def execute(tg,msg,room,j):

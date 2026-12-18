@@ -103,6 +103,7 @@ python3 setup_wizard/wizard.py
 |---|---|
 | Linux 데스크톱 | `python3 setup_wizard/wizard.py gui` (Tkinter 필요: `sudo apt install python3-tk`) |
 | 윈도우 + WSL | 프로젝트를 WSL 홈 폴더에 받은 뒤, 윈도우용 Python으로 `\\wsl.localhost\Ubuntu\home\<사용자>\Taemong_World\setup_wizard\wizard_windows.py` 실행 |
+| 윈도우 (더블클릭) | `TaemongWorldSetup.exe` 실행 → WSL Ubuntu 확인·설치, 기본 패키지·프로젝트 내려받기 후 설치 마법사 창이 열림. AI(Claude Code·Codex·Antigravity)가 없으면 마법사에서 골라 설치. 빌드: `py -m PyInstaller --onefile --windowed --name TaemongWorldSetup setup_wizard/windows_setup.py` |
 
 ### 설치한 뒤
 

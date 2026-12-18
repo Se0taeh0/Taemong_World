@@ -55,7 +55,7 @@ class WindowsBridge:
 
     def run(self):
         try:
-            args = command(Path(__file__).absolute())
+            args = command(os.environ.get('TAEMONG_WSL_SCRIPT') or Path(__file__).absolute())
         except ValueError:
             self.events.put(('error', 'WSL 홈 폴더에 프로젝트를 설치하고 그 폴더에서 마법사를 열어 줘.'))
         else:
