@@ -1,3 +1,4 @@
 # Core relay runs on the Python 3.10+ standard library only (zero third-party deps).
 # Install optional extras (voice STT/TTS, browser automation) via:
 #   pip install -r requirements-optional.txt
+
